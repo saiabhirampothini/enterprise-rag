@@ -105,6 +105,10 @@ class DocumentManagementService:
                 command.document_id,
                 command.version_number,
                 command.source_checksum,
+                storage_key=command.storage_key,
+                content_type=command.content_type,
+                file_name=command.file_name,
+                size_bytes=command.size_bytes,
             )
             await unit_of_work.versions.add(version)
             await unit_of_work.commit()

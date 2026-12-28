@@ -19,6 +19,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      localstack:
+        condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
     env_file:
@@ -28,11 +30,44 @@ services:
       ENTERPRISE_RAG_ENVIRONMENT: ${ENTERPRISE_RAG_ENVIRONMENT:-local}
       ENTERPRISE_RAG_LOG_LEVEL: ${ENTERPRISE_RAG_LOG_LEVEL:-INFO}
       ENTERPRISE_RAG_DATABASE_URL: postgresql+asyncpg://enterprise_rag:${POSTGRES_PASSWORD}@postgres:5432/enterprise_rag
+      ENTERPRISE_RAG_CLOUD_BACKEND: localstack
+      ENTERPRISE_RAG_LOCALSTACK_ENDPOINT_URL: http://localstack:4566
+      ENTERPRISE_RAG_DOCUMENTS_BUCKET: ${ENTERPRISE_RAG_DOCUMENTS_BUCKET:-enterprise-rag-documents}
+      ENTERPRISE_RAG_SQS_QUEUE_URL: http://localstack:4566/queue/us-east-1/000000000000/document-ingestion
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
       interval: 10s
       timeout: 3s
       retries: 3
+  localstack:
+    image: localstack/localstack:4
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      SERVICES: s3,sqs
+      AWS_DEFAULT_REGION: us-east-1
+      SQS_ENDPOINT_STRATEGY: path
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+      ENTERPRISE_RAG_DOCUMENTS_BUCKET: ${ENTERPRISE_RAG_DOCUMENTS_BUCKET:-enterprise-rag-documents}
+    volumes:
+      - ./docker/localstack/init/ready.d:/etc/localstack/init/ready.d:ro
+      - localstack_data:/var/lib/localstack
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          awslocal s3api head-bucket --bucket "$${ENTERPRISE_RAG_DOCUMENTS_BUCKET}" >/dev/null
+          && awslocal sqs get-queue-url --queue-name document-ingestion >/dev/null
+          && awslocal sqs get-queue-url --queue-name document-ingestion-dlq >/dev/null
+      interval: 10s
+      timeout: 5s
+      retries: 15
 
 volumes:
   postgres_data:
+  localstack_data:

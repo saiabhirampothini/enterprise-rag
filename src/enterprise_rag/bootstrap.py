@@ -30,6 +30,9 @@ def create_app(container: Container | None = None) -> FastAPI:
             application.state.document_management_service = (
                 app_container.document_management_service()
             )
+            application.state.document_upload_service = (
+                await app_container.document_upload_service()
+            )
             application.state.readiness_service = readiness_service
             application.state.ready = True
             yield

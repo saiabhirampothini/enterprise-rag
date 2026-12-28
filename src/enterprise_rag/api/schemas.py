@@ -72,6 +72,9 @@ class DocumentVersionResponse(BaseModel):
     document_id: UUID
     version_number: int
     source_checksum: str
+    content_type: str | None = None
+    file_name: str | None = None
+    size_bytes: int | None = None
     created_at: datetime
 
 

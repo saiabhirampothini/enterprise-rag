@@ -14,7 +14,11 @@ from enterprise_rag.application.errors import (
     DuplicateDocument,
     DuplicateDocumentVersion,
     DuplicateTenantSlug,
+    MessagePublishFailure,
+    ObjectNotFound,
+    StorageFailure,
     TenantNotFound,
+    UploadRejected,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,9 +33,33 @@ async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResp
     )
 
 
+async def upload_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    del request
+    if isinstance(exc, UploadRejected):
+        code = 413 if "size" in str(exc) else 415
+        error_code = "upload_too_large" if code == 413 else "unsupported_media_type"
+        message = str(exc)
+    elif isinstance(exc, ObjectNotFound):
+        code, error_code, message = 404, "object_not_found", "Stored object not found"
+    else:
+        code, error_code, message = (
+            503,
+            "infrastructure_unavailable",
+            "Storage or ingestion dispatch is temporarily unavailable",
+        )
+    return JSONResponse(
+        status_code=code,
+        content={"error": {"code": error_code, "message": message}},
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register handlers shared by all API routes."""
     app.add_exception_handler(DomainError, domain_error_handler)
+    app.add_exception_handler(UploadRejected, upload_error_handler)
+    app.add_exception_handler(ObjectNotFound, upload_error_handler)
+    app.add_exception_handler(StorageFailure, upload_error_handler)
+    app.add_exception_handler(MessagePublishFailure, upload_error_handler)
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)
     app.add_exception_handler(Exception, unexpected_error_handler)
 

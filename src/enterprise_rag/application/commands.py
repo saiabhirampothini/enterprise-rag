@@ -35,6 +35,10 @@ class CreateDocumentVersionCommand:
     tenant_id: UUID
     version_number: int
     source_checksum: str
+    storage_key: str | None = None
+    content_type: str | None = None
+    file_name: str | None = None
+    size_bytes: int | None = None
 
 
 @dataclass(frozen=True)

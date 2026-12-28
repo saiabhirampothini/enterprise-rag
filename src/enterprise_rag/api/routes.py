@@ -1,9 +1,9 @@
 """Thin HTTP adapters for document management use cases."""
 
-from typing import cast
+from typing import Annotated, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, File, Form, Header, Query, Request, Response, UploadFile, status
 
 from enterprise_rag.api.schemas import (
     DocumentCreateRequest,
@@ -22,12 +22,17 @@ from enterprise_rag.application.commands import (
     UpdateDocumentMetadataCommand,
 )
 from enterprise_rag.application.documents import DocumentManagementService
+from enterprise_rag.application.uploads import DocumentUploadService
 
 router = APIRouter()
 
 
 def _service(request: Request) -> DocumentManagementService:
     return cast(DocumentManagementService, request.app.state.document_management_service)
+
+
+def _upload_service(request: Request) -> DocumentUploadService:
+    return cast(DocumentUploadService, request.app.state.document_upload_service)
 
 
 @router.get("/health")
@@ -184,6 +189,38 @@ async def create_document_version(
             version_number=payload.version_number,
             source_checksum=payload.source_checksum,
         )
+    )
+    return DocumentVersionResponse.model_validate(version)
+
+
+@router.post(
+    "/documents/{document_id}/versions/upload",
+    response_model=DocumentVersionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        404: {"description": "Document not found for tenant"},
+        409: {"description": "Duplicate version"},
+        413: {"description": "Uploaded file exceeds configured size"},
+        415: {"description": "Uploaded file type is not allowed"},
+        503: {"description": "Storage or message dispatch unavailable"},
+    },
+)
+async def upload_document_version(
+    document_id: UUID,
+    request: Request,
+    tenant_id: UUID,
+    file: Annotated[UploadFile, File()],
+    version_number: int = Form(ge=1),
+    correlation_id: str | None = Header(default=None, alias="X-Correlation-ID"),
+) -> DocumentVersionResponse:
+    version = await _upload_service(request).upload(
+        document_id=document_id,
+        tenant_id=tenant_id,
+        version_number=version_number,
+        filename=file.filename or "document",
+        content_type=file.content_type or "application/octet-stream",
+        content=file.file,
+        correlation_id=correlation_id,
     )
     return DocumentVersionResponse.model_validate(version)
 

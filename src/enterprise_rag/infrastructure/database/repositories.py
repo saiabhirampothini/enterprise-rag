@@ -154,6 +154,10 @@ class SqlAlchemyDocumentVersionRepository:
                 version_number=version.version_number,
                 source_checksum=version.source_checksum,
                 created_at=version.created_at,
+                storage_key=version.storage_key,
+                content_type=version.content_type,
+                file_name=version.file_name,
+                size_bytes=version.size_bytes,
             )
         )
 
@@ -192,6 +196,10 @@ class SqlAlchemyDocumentVersionRepository:
             model.version_number,
             model.source_checksum,
             model.created_at,
+            model.storage_key,
+            model.content_type,
+            model.file_name,
+            model.size_bytes,
         )
 
 

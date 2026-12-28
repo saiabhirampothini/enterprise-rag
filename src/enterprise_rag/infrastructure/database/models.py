@@ -98,6 +98,8 @@ class DocumentVersionModel(Base):
     __table_args__ = (
         UniqueConstraint("document_id", "version_number", name="uq_document_versions_number"),
         CheckConstraint("version_number > 0", name="ck_document_versions_positive_number"),
+        CheckConstraint("size_bytes IS NULL OR size_bytes >= 0", name="ck_document_versions_size"),
+        UniqueConstraint("storage_key", name="uq_document_versions_storage_key"),
         Index("ix_document_versions_document_created", "document_id", "created_at"),
     )
 
@@ -107,6 +109,10 @@ class DocumentVersionModel(Base):
     )
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     source_checksum: Mapped[str] = mapped_column(String(256), nullable=False)
+    storage_key: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    file_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=now_utc,

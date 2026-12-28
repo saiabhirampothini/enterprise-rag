@@ -1,7 +1,10 @@
 """Application-owned dependency contracts."""
 
+from dataclasses import dataclass
+from datetime import datetime
 from types import TracebackType
-from typing import Protocol, Self
+from typing import BinaryIO, Protocol, Self
+from uuid import UUID
 
 from enterprise_rag.domain.repositories import (
     DocumentChunkRepository,
@@ -33,3 +36,40 @@ class UnitOfWork(Protocol):
 
 class DatabaseHealthCheck(Protocol):
     async def is_available(self) -> bool: ...
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    storage_key: str
+    size_bytes: int
+    content_type: str
+    etag: str | None = None
+
+
+@dataclass(frozen=True)
+class DocumentIngestionRequested:
+    event_id: UUID
+    tenant_id: UUID
+    document_id: UUID
+    document_version_id: UUID
+    storage_key: str
+    correlation_id: str
+    created_at: datetime
+    event_type: str = "document.ingestion_requested"
+    schema_version: int = 1
+
+
+class ObjectStorage(Protocol):
+    async def upload(
+        self, storage_key: str, content: BinaryIO, *, content_type: str
+    ) -> StoredObject: ...
+
+    async def download(self, storage_key: str, destination: BinaryIO) -> None: ...
+
+    async def delete(self, storage_key: str) -> None: ...
+
+    async def exists(self, storage_key: str) -> bool: ...
+
+
+class MessagePublisher(Protocol):
+    async def publish(self, event: DocumentIngestionRequested) -> str: ...

@@ -133,6 +133,10 @@ class DocumentVersion:
     version_number: int
     source_checksum: str
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    storage_key: str | None = None
+    content_type: str | None = None
+    file_name: str | None = None
+    size_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if self.version_number < 1:
@@ -144,9 +148,28 @@ class DocumentVersion:
 
     @classmethod
     def create(
-        cls, document_id: UUID, version_number: int, source_checksum: str
+        cls,
+        document_id: UUID,
+        version_number: int,
+        source_checksum: str,
+        *,
+        storage_key: str | None = None,
+        content_type: str | None = None,
+        file_name: str | None = None,
+        size_bytes: int | None = None,
     ) -> DocumentVersion:
-        return cls(uuid4(), document_id, version_number, source_checksum)
+        if size_bytes is not None and size_bytes < 0:
+            raise DomainValidationError("size_bytes must not be negative")
+        return cls(
+            uuid4(),
+            document_id,
+            version_number,
+            source_checksum,
+            storage_key=storage_key,
+            content_type=content_type,
+            file_name=file_name,
+            size_bytes=size_bytes,
+        )
 
 
 @dataclass(frozen=True)
