@@ -29,7 +29,13 @@ uv run alembic downgrade -1
 uv run alembic revision --autogenerate -m "describe schema change"
 ```
 
-The app verifies database connectivity during startup and readiness checks. It does not create or alter the production schema; Alembic owns schema changes.
+The app verifies database connectivity during startup and readiness checks. It does not create or alter the production schema; Alembic owns schema changes. M3 adds `0002_document_revision` for optimistic document updates.
+
+## Document management API
+
+The API supports tenant create/retrieve, tenant-scoped document register/list/retrieve/update, and document version create/list. Document-ID endpoints require a `tenant_id` query parameter; a document that is missing or belongs to another tenant returns 404. `PATCH /documents/{document_id}` requires `expected_revision`, and stale updates return 409. Pagination uses `offset` and `limit` (`1`–`100`). OpenAPI documentation is available at `/docs`.
+
+See [document management](docs/document-management.md) for invariants, endpoint details, transaction boundaries, and tenant-scoping behavior.
 
 ## Dependency lifecycle
 

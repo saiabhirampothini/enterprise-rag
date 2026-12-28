@@ -54,6 +54,7 @@ class DocumentModel(Base):
             "status IN ('registered', 'processing', 'ready', 'failed', 'archived')",
             name="ck_documents_status",
         ),
+        CheckConstraint("revision > 0", name="ck_documents_positive_revision"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -82,6 +83,9 @@ class DocumentModel(Base):
         server_default=text("CURRENT_TIMESTAMP"),
         nullable=False,
     )
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+
+    __mapper_args__ = {"version_id_col": revision}
 
     tenant: Mapped[TenantModel] = relationship(back_populates="documents")
     versions: Mapped[list[DocumentVersionModel]] = relationship(

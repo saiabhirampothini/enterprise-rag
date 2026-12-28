@@ -14,7 +14,21 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from enterprise_rag.application.commands import (
+    CreateTenantCommand,
+    RegisterDocumentCommand,
+    UpdateDocumentMetadataCommand,
+)
+from enterprise_rag.application.documents import DocumentManagementService
 from enterprise_rag.domain.documents import Document, DocumentChunk, DocumentVersion, Tenant
+from enterprise_rag.domain.errors import (
+    ConcurrentModification,
+    DuplicateDocument,
+    DuplicateDocumentVersion,
+    DuplicateTenantSlug,
+    TenantDocumentNotFound,
+)
+from enterprise_rag.domain.value_objects import TenantSlug
 from enterprise_rag.infrastructure.database.models import Base
 from enterprise_rag.infrastructure.database.repositories import SqlAlchemyRepositoryFactory
 from enterprise_rag.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
@@ -46,7 +60,11 @@ async def engine() -> AsyncIterator[AsyncEngine]:
 @pytest.fixture
 def uow_factory(engine: AsyncEngine):
     sessions = async_sessionmaker(engine, expire_on_commit=False)
-    return lambda: SqlAlchemyUnitOfWork(sessions, SqlAlchemyRepositoryFactory())
+
+    async def make_unit_of_work() -> SqlAlchemyUnitOfWork:
+        return SqlAlchemyUnitOfWork(sessions, SqlAlchemyRepositoryFactory())
+
+    return make_unit_of_work
 
 
 @pytest.mark.asyncio
@@ -56,15 +74,15 @@ async def test_repositories_persist_relationships_and_business_lookups(uow_facto
     version = DocumentVersion.create(document.id, 1, "sha256:abc")
     chunk = DocumentChunk.create(version.id, 0, "Contract content", "search-record-1")
 
-    async with uow_factory() as unit_of_work:
+    async with await uow_factory() as unit_of_work:
         await unit_of_work.tenants.add(tenant)
         await unit_of_work.documents.add(document)
         await unit_of_work.versions.add(version)
         await unit_of_work.chunks.add(chunk)
         await unit_of_work.commit()
 
-    async with uow_factory() as unit_of_work:
-        assert await unit_of_work.tenants.get_by_slug("NORTHWIND") == tenant
+    async with await uow_factory() as unit_of_work:
+        assert await unit_of_work.tenants.get_by_slug(TenantSlug("NORTHWIND")) == tenant
         assert await unit_of_work.documents.get_for_tenant(tenant.id, "contract-1") == document
         assert await unit_of_work.versions.get_version(document.id, 1) == version
         assert await unit_of_work.chunks.list_for_version(version.id) == [chunk]
@@ -76,21 +94,33 @@ async def test_duplicate_version_and_invalid_tenant_are_rejected(uow_factory) ->
     document = Document.register(tenant.id, "doc", "Document", "file:///doc.pdf")
     version = DocumentVersion.create(document.id, 1, "sha256:first")
 
-    async with uow_factory() as unit_of_work:
+    async with await uow_factory() as unit_of_work:
         await unit_of_work.tenants.add(tenant)
         await unit_of_work.documents.add(document)
         await unit_of_work.versions.add(version)
         await unit_of_work.commit()
 
-    with pytest.raises(IntegrityError):
-        async with uow_factory() as unit_of_work:
+    with pytest.raises(DuplicateDocumentVersion):
+        async with await uow_factory() as unit_of_work:
             await unit_of_work.versions.add(
                 DocumentVersion.create(document.id, 1, "sha256:duplicate")
             )
             await unit_of_work.commit()
 
+    with pytest.raises(DuplicateTenantSlug):
+        async with await uow_factory() as unit_of_work:
+            await unit_of_work.tenants.add(Tenant.create("Again", tenant.slug.value))
+            await unit_of_work.commit()
+
+    with pytest.raises(DuplicateDocument):
+        async with await uow_factory() as unit_of_work:
+            await unit_of_work.documents.add(
+                Document.register(tenant.id, document.external_id, "Duplicate", "file:///duplicate")
+            )
+            await unit_of_work.commit()
+
     with pytest.raises(IntegrityError):
-        async with uow_factory() as unit_of_work:
+        async with await uow_factory() as unit_of_work:
             await unit_of_work.documents.add(
                 Document.register(uuid4(), "orphan", "Orphan", "file:///orphan.pdf")
             )
@@ -100,11 +130,40 @@ async def test_duplicate_version_and_invalid_tenant_are_rejected(uow_factory) ->
 @pytest.mark.asyncio
 async def test_unit_of_work_rolls_back_without_commit(uow_factory) -> None:
     tenant = Tenant.create("Transient", "transient")
-    async with uow_factory() as unit_of_work:
+    async with await uow_factory() as unit_of_work:
         await unit_of_work.tenants.add(tenant)
 
-    async with uow_factory() as unit_of_work:
+    async with await uow_factory() as unit_of_work:
         assert await unit_of_work.tenants.get(tenant.id) is None
+
+
+@pytest.mark.asyncio
+async def test_application_service_enforces_tenant_scope_and_optimistic_revision(
+    uow_factory,
+) -> None:
+    service = DocumentManagementService(uow_factory)
+    tenant = await service.create_tenant(CreateTenantCommand("Scoped", "scoped"))
+    other_tenant = await service.create_tenant(CreateTenantCommand("Other", "other"))
+    document = await service.register_document(
+        RegisterDocumentCommand(tenant.id, "scoped-doc", "Original", "file:///original")
+    )
+
+    with pytest.raises(TenantDocumentNotFound):
+        await service.get_document(document.id, other_tenant.id)
+
+    stale_uow = await uow_factory()
+    async with stale_uow:
+        stale_document = await stale_uow.documents.get(document.id)
+        assert stale_document is not None
+        await service.update_document_metadata(
+            UpdateDocumentMetadataCommand(
+                document.id, tenant.id, expected_revision=1, title="Current"
+            )
+        )
+        with pytest.raises(ConcurrentModification):
+            stale_document.update_metadata(title="Stale", source_uri=None, expected_revision=1)
+            await stale_uow.documents.update(stale_document)
+            await stale_uow.commit()
 
 
 @pytest.mark.asyncio
@@ -112,7 +171,7 @@ async def test_duplicate_chunk_index_is_rejected(uow_factory) -> None:
     tenant = Tenant.create("Tenant", "chunk-tenant")
     document = Document.register(tenant.id, "doc", "Document", "file:///doc.pdf")
     version = DocumentVersion.create(document.id, 1, "sha256:abc")
-    async with uow_factory() as unit_of_work:
+    async with await uow_factory() as unit_of_work:
         await unit_of_work.tenants.add(tenant)
         await unit_of_work.documents.add(document)
         await unit_of_work.versions.add(version)

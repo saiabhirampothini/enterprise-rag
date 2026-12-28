@@ -11,7 +11,7 @@ FastAPI API adapter ──> application use case ──> UnitOfWork / repository
                                              AsyncSession
 ```
 
-The domain package owns Tenant, Document, DocumentVersion, and DocumentChunk invariants. It has no SQLAlchemy imports. Application services depend on repository Protocols and the Unit of Work Protocol. SQLAlchemy mappings and adapters live under infrastructure. The declarative dependency-injector container is the composition root and selects concrete adapters.
+The domain package owns Tenant, Document, DocumentVersion, and DocumentChunk invariants, along with the immutable `TenantSlug` value object. It has no SQLAlchemy imports. Application services depend on repository Protocols and the Unit of Work Protocol. SQLAlchemy mappings and adapters live under infrastructure. The declarative dependency-injector container is the composition root and selects concrete adapters.
 
 The persistence path is explicit: a document-management use case asks its injected UoW factory for a unit, repositories operate on the UoW's shared session, and the use case commits once. If it raises or leaves the context without committing, the UoW rolls back and closes the session. Repository methods do not hide transaction boundaries.
 

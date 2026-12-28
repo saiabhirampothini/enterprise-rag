@@ -13,6 +13,8 @@ from enterprise_rag.domain.documents import (
     DocumentVersion,
     Tenant,
 )
+from enterprise_rag.domain.errors import ConcurrentModification
+from enterprise_rag.domain.value_objects import TenantSlug
 from enterprise_rag.infrastructure.database.models import (
     DocumentChunkModel,
     DocumentModel,
@@ -28,7 +30,10 @@ class SqlAlchemyTenantRepository:
     async def add(self, tenant: Tenant) -> None:
         self._session.add(
             TenantModel(
-                id=tenant.id, name=tenant.name, slug=tenant.slug, created_at=tenant.created_at
+                id=tenant.id,
+                name=tenant.name,
+                slug=tenant.slug.value,
+                created_at=tenant.created_at,
             )
         )
 
@@ -36,9 +41,9 @@ class SqlAlchemyTenantRepository:
         model = await self._session.get(TenantModel, tenant_id)
         return self._to_domain(model) if model else None
 
-    async def get_by_slug(self, slug: str) -> Tenant | None:
+    async def get_by_slug(self, slug: TenantSlug) -> Tenant | None:
         model = await self._session.scalar(
-            select(TenantModel).where(TenantModel.slug == slug.lower())
+            select(TenantModel).where(TenantModel.slug == slug.value)
         )
         return self._to_domain(model) if model else None
 
@@ -94,6 +99,8 @@ class SqlAlchemyDocumentRepository:
         model = await self._session.get(DocumentModel, document.id)
         if model is None:
             raise LookupError(f"Document {document.id} does not exist")
+        if model.revision != document.revision - 1:
+            raise ConcurrentModification(f"Document {document.id} has changed")
         model.external_id = document.external_id
         model.title = document.title
         model.source_uri = document.source_uri
@@ -117,6 +124,7 @@ class SqlAlchemyDocumentRepository:
             status=document.status.value,
             created_at=document.created_at,
             updated_at=document.updated_at,
+            revision=document.revision,
         )
 
     @staticmethod
@@ -130,6 +138,7 @@ class SqlAlchemyDocumentRepository:
             status=DocumentStatus(model.status),
             created_at=model.created_at,
             updated_at=model.updated_at,
+            revision=model.revision,
         )
 
 

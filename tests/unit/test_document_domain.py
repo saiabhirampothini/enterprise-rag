@@ -14,7 +14,7 @@ from enterprise_rag.domain.documents import (
 def test_tenant_normalizes_slug_and_rejects_invalid_slug() -> None:
     tenant = Tenant.create("Example", "Example-Co")
 
-    assert tenant.slug == "example-co"
+    assert tenant.slug.value == "example-co"
     with pytest.raises(ValueError, match="slug"):
         Tenant.create("Bad", "bad slug")
 

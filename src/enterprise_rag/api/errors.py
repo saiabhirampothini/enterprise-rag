@@ -2,8 +2,20 @@
 
 import logging
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+
+from enterprise_rag.application.errors import (
+    ConcurrentModification,
+    DocumentNotFound,
+    DomainError,
+    DomainValidationError,
+    DuplicateDocument,
+    DuplicateDocumentVersion,
+    DuplicateTenantSlug,
+    TenantNotFound,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -19,4 +31,42 @@ async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResp
 
 def register_exception_handlers(app: FastAPI) -> None:
     """Register handlers shared by all API routes."""
+    app.add_exception_handler(DomainError, domain_error_handler)
+    app.add_exception_handler(RequestValidationError, request_validation_error_handler)
     app.add_exception_handler(Exception, unexpected_error_handler)
+
+
+async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
+    del request
+    if isinstance(exc, (TenantNotFound, DocumentNotFound)):
+        code = status.HTTP_404_NOT_FOUND
+    elif isinstance(
+        exc,
+        (DuplicateTenantSlug, DuplicateDocument, DuplicateDocumentVersion, ConcurrentModification),
+    ):
+        code = status.HTTP_409_CONFLICT
+    elif isinstance(exc, DomainValidationError):
+        code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    else:
+        code = status.HTTP_400_BAD_REQUEST
+    return JSONResponse(
+        status_code=code,
+        content={"error": {"code": exc.code, "message": str(exc)}},
+    )
+
+
+async def request_validation_error_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    del request
+    errors = [{"loc": error["loc"], "message": error["msg"]} for error in exc.errors()]
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={
+            "error": {
+                "code": "invalid_request",
+                "message": "Request validation failed",
+                "details": errors,
+            }
+        },
+    )

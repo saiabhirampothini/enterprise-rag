@@ -4,8 +4,23 @@ from uuid import UUID
 
 import pytest
 
+from enterprise_rag.application.commands import (
+    CreateDocumentVersionCommand,
+    CreateTenantCommand,
+    RegisterDocumentCommand,
+    UpdateDocumentMetadataCommand,
+)
 from enterprise_rag.application.documents import DocumentManagementService
 from enterprise_rag.domain.documents import Document, DocumentVersion, Tenant
+from enterprise_rag.domain.errors import (
+    ConcurrentModification,
+    DuplicateDocument,
+    DuplicateDocumentVersion,
+    DuplicateTenantSlug,
+    TenantDocumentNotFound,
+    TenantNotFound,
+)
+from enterprise_rag.domain.value_objects import TenantSlug
 
 
 class MemoryTenantRepository:
@@ -18,11 +33,8 @@ class MemoryTenantRepository:
     async def get(self, tenant_id: UUID) -> Tenant | None:
         return self.items.get(tenant_id)
 
-    async def get_by_slug(self, slug: str) -> Tenant | None:
+    async def get_by_slug(self, slug: TenantSlug) -> Tenant | None:
         return next((tenant for tenant in self.items.values() if tenant.slug == slug), None)
-
-    async def delete(self, tenant_id: UUID) -> bool:
-        return self.items.pop(tenant_id, None) is not None
 
 
 class MemoryDocumentRepository:
@@ -35,19 +47,58 @@ class MemoryDocumentRepository:
     async def get(self, document_id: UUID) -> Document | None:
         return self.items.get(document_id)
 
+    async def get_for_tenant(self, tenant_id: UUID, external_id: str) -> Document | None:
+        return next(
+            (
+                document
+                for document in self.items.values()
+                if document.tenant_id == tenant_id and document.external_id == external_id
+            ),
+            None,
+        )
 
-class MemoryVersions:
+    async def list_for_tenant(
+        self, tenant_id: UUID, *, offset: int = 0, limit: int = 100
+    ) -> list[Document]:
+        documents = sorted(
+            (document for document in self.items.values() if document.tenant_id == tenant_id),
+            key=lambda document: (document.created_at, str(document.id)),
+        )
+        return documents[offset : offset + limit]
+
+    async def update(self, document: Document) -> None:
+        self.items[document.id] = document
+
+
+class MemoryVersionRepository:
+    def __init__(self) -> None:
+        self.items: dict[UUID, DocumentVersion] = {}
+
     async def add(self, version: DocumentVersion) -> None:
-        return None
+        self.items[version.id] = version
+
+    async def get_version(self, document_id: UUID, version_number: int) -> DocumentVersion | None:
+        return next(
+            (
+                version
+                for version in self.items.values()
+                if version.document_id == document_id and version.version_number == version_number
+            ),
+            None,
+        )
+
+    async def list_for_document(self, document_id: UUID) -> list[DocumentVersion]:
+        return sorted(
+            (version for version in self.items.values() if version.document_id == document_id),
+            key=lambda version: version.version_number,
+        )
 
 
 class MemoryUnitOfWork:
-    def __init__(
-        self, tenants: MemoryTenantRepository, documents: MemoryDocumentRepository
-    ) -> None:
-        self.tenants = tenants
-        self.documents = documents
-        self.versions = MemoryVersions()
+    def __init__(self) -> None:
+        self.tenants = MemoryTenantRepository()
+        self.documents = MemoryDocumentRepository()
+        self.versions = MemoryVersionRepository()
         self.chunks = object()
         self.commits = 0
 
@@ -70,21 +121,71 @@ class MemoryUnitOfWork:
 
 
 @pytest.mark.asyncio
-async def test_document_service_uses_unit_of_work_and_repository_contracts() -> None:
-    tenants = MemoryTenantRepository()
-    documents = MemoryDocumentRepository()
-    uow = MemoryUnitOfWork(tenants, documents)
+async def test_document_service_coordinates_tenant_document_and_version_use_cases() -> None:
+    uow = MemoryUnitOfWork()
 
     async def make_uow() -> MemoryUnitOfWork:
         return uow
 
     service = DocumentManagementService(make_uow)
-
-    tenant = await service.create_tenant("Example", "example")
+    tenant = await service.create_tenant(CreateTenantCommand("Example", "example"))
     document = await service.register_document(
-        tenant.id, "terms-v1", "Terms", "s3://future-storage/terms.pdf"
+        RegisterDocumentCommand(tenant.id, "terms-v1", "Terms", "file:///terms.pdf")
     )
-    found = await service.get_document(document.id)
+    version = await service.create_document_version(
+        CreateDocumentVersionCommand(document.id, tenant.id, 1, "sha256:abc")
+    )
+    assert version.version_number == 1
 
-    assert found == document
-    assert uow.commits == 2
+    updated = await service.update_document_metadata(
+        UpdateDocumentMetadataCommand(
+            document.id,
+            tenant.id,
+            expected_revision=1,
+            title="Updated Terms",
+        )
+    )
+
+    assert await service.get_tenant(tenant.id) == tenant
+    assert await service.get_document(document.id, tenant.id) == updated
+    assert (await service.list_documents(tenant.id, limit=1)).items == [updated]
+    assert await service.get_document_versions(document.id, tenant.id) == [version]
+    assert updated.title == "Updated Terms"
+    assert updated.revision == 2
+    assert uow.commits == 4
+
+
+@pytest.mark.asyncio
+async def test_document_service_rejects_duplicate_and_cross_tenant_operations() -> None:
+    uow = MemoryUnitOfWork()
+
+    async def make_uow() -> MemoryUnitOfWork:
+        return uow
+
+    service = DocumentManagementService(make_uow)
+    tenant = await service.create_tenant(CreateTenantCommand("Example", "example"))
+    other_tenant = await service.create_tenant(CreateTenantCommand("Other", "other"))
+    command = RegisterDocumentCommand(tenant.id, "doc", "Document", "file:///doc.pdf")
+    document = await service.register_document(command)
+
+    with pytest.raises(DuplicateTenantSlug):
+        await service.create_tenant(CreateTenantCommand("Again", "example"))
+    with pytest.raises(DuplicateDocument):
+        await service.register_document(command)
+    await service.create_document_version(
+        CreateDocumentVersionCommand(document.id, tenant.id, 1, "sha256:abc")
+    )
+    with pytest.raises(DuplicateDocumentVersion, match="already has version"):
+        await service.create_document_version(
+            CreateDocumentVersionCommand(document.id, tenant.id, 1, "sha256:duplicate")
+        )
+    with pytest.raises(TenantDocumentNotFound):
+        await service.get_document(document.id, other_tenant.id)
+    with pytest.raises(TenantNotFound):
+        await service.list_documents(UUID(int=0))
+    with pytest.raises(ConcurrentModification):
+        await service.update_document_metadata(
+            UpdateDocumentMetadataCommand(
+                document.id, tenant.id, expected_revision=99, title="stale"
+            )
+        )

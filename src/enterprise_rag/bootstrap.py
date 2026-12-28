@@ -27,6 +27,9 @@ def create_app(container: Container | None = None) -> FastAPI:
             readiness_service = await app_container.readiness_service()
             if not await readiness_service.is_ready():
                 raise RuntimeError("Database connectivity check failed during startup")
+            application.state.document_management_service = (
+                app_container.document_management_service()
+            )
             application.state.readiness_service = readiness_service
             application.state.ready = True
             yield

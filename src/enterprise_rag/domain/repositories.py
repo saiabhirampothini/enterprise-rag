@@ -4,6 +4,7 @@ from typing import Protocol
 from uuid import UUID
 
 from enterprise_rag.domain.documents import Document, DocumentChunk, DocumentVersion, Tenant
+from enterprise_rag.domain.value_objects import TenantSlug
 
 
 class TenantRepository(Protocol):
@@ -11,7 +12,7 @@ class TenantRepository(Protocol):
 
     async def get(self, tenant_id: UUID) -> Tenant | None: ...
 
-    async def get_by_slug(self, slug: str) -> Tenant | None: ...
+    async def get_by_slug(self, slug: TenantSlug) -> Tenant | None: ...
 
     async def update(self, tenant: Tenant) -> None: ...
 
