@@ -8,8 +8,9 @@ venv/
 .tox/
 .nox/
 .hypothesis/
-__pycache__/
-*.py[cod]
+# Ignore Python bytecode caches and files at every depth.
+**/__pycache__/
+**/*.py[cod]
 .coverage
 htmlcov/
 build/
