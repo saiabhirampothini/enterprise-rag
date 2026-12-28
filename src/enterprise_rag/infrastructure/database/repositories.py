@@ -1,0 +1,256 @@
+"""SQLAlchemy repository adapters and domain/ORM data mapping."""
+
+from dataclasses import dataclass
+from uuid import UUID
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from enterprise_rag.domain.documents import (
+    Document,
+    DocumentChunk,
+    DocumentStatus,
+    DocumentVersion,
+    Tenant,
+)
+from enterprise_rag.infrastructure.database.models import (
+    DocumentChunkModel,
+    DocumentModel,
+    DocumentVersionModel,
+    TenantModel,
+)
+
+
+class SqlAlchemyTenantRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, tenant: Tenant) -> None:
+        self._session.add(
+            TenantModel(
+                id=tenant.id, name=tenant.name, slug=tenant.slug, created_at=tenant.created_at
+            )
+        )
+
+    async def get(self, tenant_id: UUID) -> Tenant | None:
+        model = await self._session.get(TenantModel, tenant_id)
+        return self._to_domain(model) if model else None
+
+    async def get_by_slug(self, slug: str) -> Tenant | None:
+        model = await self._session.scalar(
+            select(TenantModel).where(TenantModel.slug == slug.lower())
+        )
+        return self._to_domain(model) if model else None
+
+    async def update(self, tenant: Tenant) -> None:
+        model = await self._session.get(TenantModel, tenant.id)
+        if model is None:
+            raise LookupError(f"Tenant {tenant.id} does not exist")
+        model.name = tenant.name
+        model.slug = tenant.slug
+
+    async def delete(self, tenant_id: UUID) -> bool:
+        result = await self._session.execute(delete(TenantModel).where(TenantModel.id == tenant_id))
+        return bool(result.rowcount)
+
+    @staticmethod
+    def _to_domain(model: TenantModel) -> Tenant:
+        return Tenant(model.id, model.name, model.slug, model.created_at)
+
+
+class SqlAlchemyDocumentRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, document: Document) -> None:
+        self._session.add(self._to_model(document))
+
+    async def get(self, document_id: UUID) -> Document | None:
+        model = await self._session.get(DocumentModel, document_id)
+        return self._to_domain(model) if model else None
+
+    async def get_for_tenant(self, tenant_id: UUID, external_id: str) -> Document | None:
+        model = await self._session.scalar(
+            select(DocumentModel).where(
+                DocumentModel.tenant_id == tenant_id,
+                DocumentModel.external_id == external_id,
+            )
+        )
+        return self._to_domain(model) if model else None
+
+    async def list_for_tenant(
+        self, tenant_id: UUID, *, offset: int = 0, limit: int = 100
+    ) -> list[Document]:
+        models = await self._session.scalars(
+            select(DocumentModel)
+            .where(DocumentModel.tenant_id == tenant_id)
+            .order_by(DocumentModel.created_at, DocumentModel.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [self._to_domain(model) for model in models]
+
+    async def update(self, document: Document) -> None:
+        model = await self._session.get(DocumentModel, document.id)
+        if model is None:
+            raise LookupError(f"Document {document.id} does not exist")
+        model.external_id = document.external_id
+        model.title = document.title
+        model.source_uri = document.source_uri
+        model.status = document.status.value
+        model.updated_at = document.updated_at
+
+    async def delete(self, document_id: UUID) -> bool:
+        result = await self._session.execute(
+            delete(DocumentModel).where(DocumentModel.id == document_id)
+        )
+        return bool(result.rowcount)
+
+    @staticmethod
+    def _to_model(document: Document) -> DocumentModel:
+        return DocumentModel(
+            id=document.id,
+            tenant_id=document.tenant_id,
+            external_id=document.external_id,
+            title=document.title,
+            source_uri=document.source_uri,
+            status=document.status.value,
+            created_at=document.created_at,
+            updated_at=document.updated_at,
+        )
+
+    @staticmethod
+    def _to_domain(model: DocumentModel) -> Document:
+        return Document(
+            id=model.id,
+            tenant_id=model.tenant_id,
+            external_id=model.external_id,
+            title=model.title,
+            source_uri=model.source_uri,
+            status=DocumentStatus(model.status),
+            created_at=model.created_at,
+            updated_at=model.updated_at,
+        )
+
+
+class SqlAlchemyDocumentVersionRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, version: DocumentVersion) -> None:
+        self._session.add(
+            DocumentVersionModel(
+                id=version.id,
+                document_id=version.document_id,
+                version_number=version.version_number,
+                source_checksum=version.source_checksum,
+                created_at=version.created_at,
+            )
+        )
+
+    async def get(self, version_id: UUID) -> DocumentVersion | None:
+        model = await self._session.get(DocumentVersionModel, version_id)
+        return self._to_domain(model) if model else None
+
+    async def get_version(self, document_id: UUID, version_number: int) -> DocumentVersion | None:
+        model = await self._session.scalar(
+            select(DocumentVersionModel).where(
+                DocumentVersionModel.document_id == document_id,
+                DocumentVersionModel.version_number == version_number,
+            )
+        )
+        return self._to_domain(model) if model else None
+
+    async def list_for_document(self, document_id: UUID) -> list[DocumentVersion]:
+        models = await self._session.scalars(
+            select(DocumentVersionModel)
+            .where(DocumentVersionModel.document_id == document_id)
+            .order_by(DocumentVersionModel.version_number)
+        )
+        return [self._to_domain(model) for model in models]
+
+    async def delete(self, version_id: UUID) -> bool:
+        result = await self._session.execute(
+            delete(DocumentVersionModel).where(DocumentVersionModel.id == version_id)
+        )
+        return bool(result.rowcount)
+
+    @staticmethod
+    def _to_domain(model: DocumentVersionModel) -> DocumentVersion:
+        return DocumentVersion(
+            model.id,
+            model.document_id,
+            model.version_number,
+            model.source_checksum,
+            model.created_at,
+        )
+
+
+class SqlAlchemyDocumentChunkRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, chunk: DocumentChunk) -> None:
+        self._session.add(
+            DocumentChunkModel(
+                id=chunk.id,
+                document_version_id=chunk.document_version_id,
+                chunk_index=chunk.chunk_index,
+                content=chunk.content,
+                search_record_id=chunk.search_record_id,
+                created_at=chunk.created_at,
+            )
+        )
+
+    async def get(self, chunk_id: UUID) -> DocumentChunk | None:
+        model = await self._session.get(DocumentChunkModel, chunk_id)
+        return self._to_domain(model) if model else None
+
+    async def list_for_version(
+        self, version_id: UUID, *, offset: int = 0, limit: int = 100
+    ) -> list[DocumentChunk]:
+        models = await self._session.scalars(
+            select(DocumentChunkModel)
+            .where(DocumentChunkModel.document_version_id == version_id)
+            .order_by(DocumentChunkModel.chunk_index)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [self._to_domain(model) for model in models]
+
+    async def delete(self, chunk_id: UUID) -> bool:
+        result = await self._session.execute(
+            delete(DocumentChunkModel).where(DocumentChunkModel.id == chunk_id)
+        )
+        return bool(result.rowcount)
+
+    @staticmethod
+    def _to_domain(model: DocumentChunkModel) -> DocumentChunk:
+        return DocumentChunk(
+            model.id,
+            model.document_version_id,
+            model.chunk_index,
+            model.content,
+            model.search_record_id,
+            model.created_at,
+        )
+
+
+@dataclass(frozen=True)
+class RepositorySet:
+    tenants: SqlAlchemyTenantRepository
+    documents: SqlAlchemyDocumentRepository
+    versions: SqlAlchemyDocumentVersionRepository
+    chunks: SqlAlchemyDocumentChunkRepository
+
+
+class SqlAlchemyRepositoryFactory:
+    """Create repositories bound to one shared SQLAlchemy session."""
+
+    def __call__(self, session: AsyncSession) -> RepositorySet:
+        return RepositorySet(
+            tenants=SqlAlchemyTenantRepository(session),
+            documents=SqlAlchemyDocumentRepository(session),
+            versions=SqlAlchemyDocumentVersionRepository(session),
+            chunks=SqlAlchemyDocumentChunkRepository(session),
+        )

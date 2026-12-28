@@ -12,12 +12,14 @@ def health() -> dict[str, str]:
 
 
 @router.get("/ready")
-def readiness(
+async def readiness(
     request: Request,
     response: Response,
 ) -> dict[str, str]:
     """Report whether application startup has completed."""
     ready = getattr(request.app.state, "ready", False)
+    if ready:
+        ready = await request.app.state.readiness_service.is_ready()
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {"status": "ready" if ready else "not_ready"}

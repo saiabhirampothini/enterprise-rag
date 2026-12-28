@@ -1,0 +1,122 @@
+"""PostgreSQL integration tests. Never target a database without a `_test` suffix."""
+
+import os
+from collections.abc import AsyncIterator
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from enterprise_rag.domain.documents import Document, DocumentChunk, DocumentVersion, Tenant
+from enterprise_rag.infrastructure.database.models import Base
+from enterprise_rag.infrastructure.database.repositories import SqlAlchemyRepositoryFactory
+from enterprise_rag.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
+
+
+@pytest_asyncio.fixture
+async def engine() -> AsyncIterator[AsyncEngine]:
+    database_url = os.getenv("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("Set TEST_DATABASE_URL to a dedicated PostgreSQL database ending in _test")
+    parsed_url = make_url(database_url)
+    if parsed_url.drivername != "postgresql+asyncpg" or not (parsed_url.database or "").endswith(
+        "_test"
+    ):
+        pytest.fail(
+            "TEST_DATABASE_URL must use postgresql+asyncpg and a database name ending in _test"
+        )
+
+    test_engine = create_async_engine(database_url, pool_pre_ping=True)
+    async with test_engine.begin() as connection:
+        await connection.run_sync(Base.metadata.drop_all)
+        await connection.run_sync(Base.metadata.create_all)
+    yield test_engine
+    async with test_engine.begin() as connection:
+        await connection.run_sync(Base.metadata.drop_all)
+    await test_engine.dispose()
+
+
+@pytest.fixture
+def uow_factory(engine: AsyncEngine):
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    return lambda: SqlAlchemyUnitOfWork(sessions, SqlAlchemyRepositoryFactory())
+
+
+@pytest.mark.asyncio
+async def test_repositories_persist_relationships_and_business_lookups(uow_factory) -> None:
+    tenant = Tenant.create("Northwind", "northwind")
+    document = Document.register(tenant.id, "contract-1", "Contract", "s3://source/contract.pdf")
+    version = DocumentVersion.create(document.id, 1, "sha256:abc")
+    chunk = DocumentChunk.create(version.id, 0, "Contract content", "search-record-1")
+
+    async with uow_factory() as unit_of_work:
+        await unit_of_work.tenants.add(tenant)
+        await unit_of_work.documents.add(document)
+        await unit_of_work.versions.add(version)
+        await unit_of_work.chunks.add(chunk)
+        await unit_of_work.commit()
+
+    async with uow_factory() as unit_of_work:
+        assert await unit_of_work.tenants.get_by_slug("NORTHWIND") == tenant
+        assert await unit_of_work.documents.get_for_tenant(tenant.id, "contract-1") == document
+        assert await unit_of_work.versions.get_version(document.id, 1) == version
+        assert await unit_of_work.chunks.list_for_version(version.id) == [chunk]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_version_and_invalid_tenant_are_rejected(uow_factory) -> None:
+    tenant = Tenant.create("Tenant", "tenant")
+    document = Document.register(tenant.id, "doc", "Document", "file:///doc.pdf")
+    version = DocumentVersion.create(document.id, 1, "sha256:first")
+
+    async with uow_factory() as unit_of_work:
+        await unit_of_work.tenants.add(tenant)
+        await unit_of_work.documents.add(document)
+        await unit_of_work.versions.add(version)
+        await unit_of_work.commit()
+
+    with pytest.raises(IntegrityError):
+        async with uow_factory() as unit_of_work:
+            await unit_of_work.versions.add(
+                DocumentVersion.create(document.id, 1, "sha256:duplicate")
+            )
+            await unit_of_work.commit()
+
+    with pytest.raises(IntegrityError):
+        async with uow_factory() as unit_of_work:
+            await unit_of_work.documents.add(
+                Document.register(uuid4(), "orphan", "Orphan", "file:///orphan.pdf")
+            )
+            await unit_of_work.commit()
+
+
+@pytest.mark.asyncio
+async def test_unit_of_work_rolls_back_without_commit(uow_factory) -> None:
+    tenant = Tenant.create("Transient", "transient")
+    async with uow_factory() as unit_of_work:
+        await unit_of_work.tenants.add(tenant)
+
+    async with uow_factory() as unit_of_work:
+        assert await unit_of_work.tenants.get(tenant.id) is None
+
+
+@pytest.mark.asyncio
+async def test_duplicate_chunk_index_is_rejected(uow_factory) -> None:
+    tenant = Tenant.create("Tenant", "chunk-tenant")
+    document = Document.register(tenant.id, "doc", "Document", "file:///doc.pdf")
+    version = DocumentVersion.create(document.id, 1, "sha256:abc")
+    async with uow_factory() as unit_of_work:
+        await unit_of_work.tenants.add(tenant)
+        await unit_of_work.documents.add(document)
+        await unit_of_work.versions.add(version)
+        await unit_of_work.chunks.add(DocumentChunk.create(version.id, 0, "one"))
+        await unit_of_work.chunks.add(DocumentChunk.create(version.id, 0, "duplicate"))
+        with pytest.raises(IntegrityError):
+            await unit_of_work.commit()
