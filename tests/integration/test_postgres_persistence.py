@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -28,6 +29,7 @@ from enterprise_rag.domain.errors import (
     DuplicateTenantSlug,
     TenantDocumentNotFound,
 )
+from enterprise_rag.domain.processing import DocumentProcessing, ProcessingStatus
 from enterprise_rag.domain.value_objects import TenantSlug
 from enterprise_rag.infrastructure.database.models import Base
 from enterprise_rag.infrastructure.database.repositories import SqlAlchemyRepositoryFactory
@@ -179,3 +181,46 @@ async def test_duplicate_chunk_index_is_rejected(uow_factory) -> None:
         await unit_of_work.chunks.add(DocumentChunk.create(version.id, 0, "duplicate"))
         with pytest.raises(IntegrityError):
             await unit_of_work.commit()
+
+
+@pytest.mark.asyncio
+async def test_processing_attempt_and_artifact_metadata_are_durable(uow_factory) -> None:
+    tenant = Tenant.create("Worker tenant", f"worker-{uuid4().hex[:10]}")
+    document = Document.register(tenant.id, "worker-doc", "Worker document", "upload://worker")
+    version = DocumentVersion.create(
+        document.id,
+        1,
+        "sha256:worker",
+        storage_key="documents/worker/source.txt",
+        content_type="text/plain",
+        file_name="source.txt",
+        size_bytes=10,
+    )
+    processing = DocumentProcessing.create(version.id, "m5-v1")
+    processing.claim(now=datetime.now(UTC), lease_seconds=60)
+
+    async with await uow_factory() as unit_of_work:
+        await unit_of_work.tenants.add(tenant)
+        await unit_of_work.documents.add(document)
+        await unit_of_work.versions.add(version)
+        await unit_of_work.processings.add(processing)
+        await unit_of_work.commit()
+
+    async with await uow_factory() as unit_of_work:
+        stored = await unit_of_work.processings.get(version.id, "m5-v1")
+        assert stored is not None
+        assert stored.status is ProcessingStatus.PROCESSING
+        stored.complete(
+            artifact_key="chunks/worker-doc/m5-v1.jsonl",
+            chunk_count=3,
+            now=datetime.now(UTC),
+        )
+        await unit_of_work.processings.update(stored)
+        await unit_of_work.commit()
+
+    async with await uow_factory() as unit_of_work:
+        completed = await unit_of_work.processings.get(version.id, "m5-v1")
+        assert completed is not None
+        assert completed.status is ProcessingStatus.COMPLETED
+        assert completed.chunk_count == 3
+        assert completed.artifact_key == "chunks/worker-doc/m5-v1.jsonl"

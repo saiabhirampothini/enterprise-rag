@@ -7,18 +7,13 @@ from fastapi import FastAPI
 
 from enterprise_rag.api.errors import register_exception_handlers
 from enterprise_rag.api.routes import router
-from enterprise_rag.container import Container
+from enterprise_rag.container import Container, configure_container
 
 
 def create_app(container: Container | None = None) -> FastAPI:
     """Create an independently configured FastAPI application."""
     app_container = container or Container()
-    settings = app_container.settings()
-    config_values = settings.model_dump()
-    config_values["database_url"] = (
-        settings.database_url.get_secret_value() if settings.database_url else None
-    )
-    app_container.config.from_dict(config_values)
+    settings = configure_container(app_container)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:

@@ -10,6 +10,22 @@ from typing import Any
 class JsonFormatter(logging.Formatter):
     """Render standard log records as one JSON object per line."""
 
+    _safe_fields = (
+        "event_id",
+        "correlation_id",
+        "tenant_id",
+        "document_id",
+        "document_version_id",
+        "processing_revision",
+        "attempt_count",
+        "chunk_count",
+        "failure_code",
+        "failure_type",
+        "sqs_message_id",
+        "approximate_receive_count",
+        "worker_concurrency",
+    )
+
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
@@ -19,6 +35,9 @@ class JsonFormatter(logging.Formatter):
         }
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
+        for field_name in self._safe_fields:
+            if field_name in record.__dict__:
+                payload[field_name] = record.__dict__[field_name]
         return json.dumps(payload, ensure_ascii=False)
 
 

@@ -14,10 +14,12 @@ from enterprise_rag.domain.documents import (
     Tenant,
 )
 from enterprise_rag.domain.errors import ConcurrentModification
+from enterprise_rag.domain.processing import DocumentProcessing, ProcessingStatus
 from enterprise_rag.domain.value_objects import TenantSlug
 from enterprise_rag.infrastructure.database.models import (
     DocumentChunkModel,
     DocumentModel,
+    DocumentProcessingModel,
     DocumentVersionModel,
     TenantModel,
 )
@@ -253,12 +255,105 @@ class SqlAlchemyDocumentChunkRepository:
         )
 
 
+class SqlAlchemyDocumentProcessingRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get_by_id_for_update(self, processing_id: UUID) -> DocumentProcessing | None:
+        model = await self._session.scalar(
+            select(DocumentProcessingModel)
+            .where(DocumentProcessingModel.id == processing_id)
+            .with_for_update()
+        )
+        return self._to_domain(model) if model else None
+
+    async def get(
+        self, document_version_id: UUID, processing_revision: str
+    ) -> DocumentProcessing | None:
+        model = await self._session.scalar(
+            select(DocumentProcessingModel).where(
+                DocumentProcessingModel.document_version_id == document_version_id,
+                DocumentProcessingModel.processing_revision == processing_revision,
+            )
+        )
+        return self._to_domain(model) if model else None
+
+    async def get_for_update(
+        self, document_version_id: UUID, processing_revision: str
+    ) -> DocumentProcessing | None:
+        model = await self._session.scalar(
+            select(DocumentProcessingModel)
+            .where(
+                DocumentProcessingModel.document_version_id == document_version_id,
+                DocumentProcessingModel.processing_revision == processing_revision,
+            )
+            .with_for_update()
+        )
+        return self._to_domain(model) if model else None
+
+    async def add(self, processing: DocumentProcessing) -> None:
+        self._session.add(self._to_model(processing))
+
+    async def update(self, processing: DocumentProcessing) -> None:
+        model = await self._session.get(DocumentProcessingModel, processing.id)
+        if model is None:
+            raise LookupError(f"Processing record {processing.id} does not exist")
+        if model.revision != processing.revision - 1:
+            raise ConcurrentModification(f"Processing record {processing.id} has changed")
+        model.status = processing.status.value
+        model.attempt_count = processing.attempt_count
+        model.artifact_key = processing.artifact_key
+        model.chunk_count = processing.chunk_count
+        model.failure_code = processing.failure_code
+        model.started_at = processing.started_at
+        model.completed_at = processing.completed_at
+        model.lease_expires_at = processing.lease_expires_at
+        model.updated_at = processing.updated_at
+
+    @staticmethod
+    def _to_model(processing: DocumentProcessing) -> DocumentProcessingModel:
+        return DocumentProcessingModel(
+            id=processing.id,
+            document_version_id=processing.document_version_id,
+            processing_revision=processing.processing_revision,
+            status=processing.status.value,
+            attempt_count=processing.attempt_count,
+            artifact_key=processing.artifact_key,
+            chunk_count=processing.chunk_count,
+            failure_code=processing.failure_code,
+            started_at=processing.started_at,
+            completed_at=processing.completed_at,
+            lease_expires_at=processing.lease_expires_at,
+            updated_at=processing.updated_at,
+            revision=processing.revision,
+        )
+
+    @staticmethod
+    def _to_domain(model: DocumentProcessingModel) -> DocumentProcessing:
+        return DocumentProcessing(
+            id=model.id,
+            document_version_id=model.document_version_id,
+            processing_revision=model.processing_revision,
+            status=ProcessingStatus(model.status),
+            attempt_count=model.attempt_count,
+            artifact_key=model.artifact_key,
+            chunk_count=model.chunk_count,
+            failure_code=model.failure_code,
+            started_at=model.started_at,
+            completed_at=model.completed_at,
+            lease_expires_at=model.lease_expires_at,
+            updated_at=model.updated_at,
+            revision=model.revision,
+        )
+
+
 @dataclass(frozen=True)
 class RepositorySet:
     tenants: SqlAlchemyTenantRepository
     documents: SqlAlchemyDocumentRepository
     versions: SqlAlchemyDocumentVersionRepository
     chunks: SqlAlchemyDocumentChunkRepository
+    processings: SqlAlchemyDocumentProcessingRepository
 
 
 class SqlAlchemyRepositoryFactory:
@@ -270,4 +365,5 @@ class SqlAlchemyRepositoryFactory:
             documents=SqlAlchemyDocumentRepository(session),
             versions=SqlAlchemyDocumentVersionRepository(session),
             chunks=SqlAlchemyDocumentChunkRepository(session),
+            processings=SqlAlchemyDocumentProcessingRepository(session),
         )

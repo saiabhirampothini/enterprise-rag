@@ -1,12 +1,21 @@
 """Composition root for application dependencies."""
 
+from __future__ import annotations
+
 from collections.abc import Iterator
 
 from dependency_injector import containers, providers
 
 from enterprise_rag.application.documents import DocumentManagementService
+from enterprise_rag.application.ingestion import DocumentIngestionService
+from enterprise_rag.application.processing_pipeline import (
+    ParserRegistry,
+    RecursiveCharacterChunker,
+    TextPreprocessor,
+)
 from enterprise_rag.application.readiness import ReadinessService
 from enterprise_rag.application.uploads import DocumentUploadService
+from enterprise_rag.application.worker import IngestionWorker
 from enterprise_rag.config.settings import Settings
 from enterprise_rag.infrastructure.database.connection import (
     create_session_factory,
@@ -15,8 +24,15 @@ from enterprise_rag.infrastructure.database.connection import (
 from enterprise_rag.infrastructure.database.health import SqlAlchemyDatabaseHealthCheck
 from enterprise_rag.infrastructure.database.repositories import SqlAlchemyRepositoryFactory
 from enterprise_rag.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
-from enterprise_rag.infrastructure.messaging.sqs import SqsMessagePublisher, sqs_client_resource
+from enterprise_rag.infrastructure.messaging.sqs import (
+    SqsMessageConsumer,
+    SqsMessagePublisher,
+    sqs_client_resource,
+)
 from enterprise_rag.infrastructure.object_storage.s3 import S3ObjectStorage, s3_client_resource
+from enterprise_rag.infrastructure.parsers.docx import DocxDocumentParser
+from enterprise_rag.infrastructure.parsers.pdf import PdfDocumentParser
+from enterprise_rag.infrastructure.parsers.text import PlainTextDocumentParser
 from enterprise_rag.observability.logging import configure_logging
 
 
@@ -28,6 +44,19 @@ def logging_resource(level: str) -> Iterator[None]:
 
 def parse_content_types(value: str) -> frozenset[str]:
     return frozenset(item.strip().lower() for item in value.split(",") if item.strip())
+
+
+def configure_container(container: Container, settings: Settings | None = None) -> Settings:
+    """Load validated settings into the provider graph for either process entrypoint."""
+    configured_settings = settings or container.settings()
+    config_values = configured_settings.model_dump()
+    config_values["database_url"] = (
+        configured_settings.database_url.get_secret_value()
+        if configured_settings.database_url
+        else None
+    )
+    container.config.from_dict(config_values)
+    return configured_settings
 
 
 class Container(containers.DeclarativeContainer):
@@ -70,6 +99,9 @@ class Container(containers.DeclarativeContainer):
     message_publisher = providers.Factory(
         SqsMessagePublisher, client=sqs_client, queue_url=config.sqs_queue_url
     )
+    message_consumer = providers.Factory(
+        SqsMessageConsumer, client=sqs_client, queue_url=config.sqs_queue_url
+    )
     session_factory = providers.Factory(create_session_factory, engine=database_engine)
     repository_factory = providers.Factory(SqlAlchemyRepositoryFactory)
     unit_of_work = providers.Factory(
@@ -91,6 +123,39 @@ class Container(containers.DeclarativeContainer):
             parse_content_types,
             config.allowed_upload_content_types,
         ),
+    )
+    pdf_document_parser = providers.Singleton(PdfDocumentParser)
+    docx_document_parser = providers.Singleton(DocxDocumentParser)
+    text_document_parser = providers.Singleton(PlainTextDocumentParser)
+    parser_registry = providers.Singleton(
+        ParserRegistry,
+        pdf_parser=pdf_document_parser,
+        docx_parser=docx_document_parser,
+        text_parser=text_document_parser,
+    )
+    text_preprocessor = providers.Singleton(TextPreprocessor)
+    chunker = providers.Factory(
+        RecursiveCharacterChunker,
+        chunk_size=config.chunk_size,
+        overlap=config.chunk_overlap,
+    )
+    document_ingestion_service = providers.Factory(
+        DocumentIngestionService,
+        unit_of_work_factory=unit_of_work.provider,
+        storage=object_storage,
+        parsers=parser_registry,
+        preprocessor=text_preprocessor,
+        chunker=chunker,
+        processing_revision=config.processing_revision,
+        lease_seconds=config.processing_lease_seconds,
+    )
+    ingestion_worker = providers.Factory(
+        IngestionWorker,
+        consumer=message_consumer,
+        ingestion=document_ingestion_service,
+        concurrency=config.worker_concurrency,
+        wait_seconds=config.sqs_wait_time_seconds,
+        visibility_timeout=config.sqs_visibility_timeout_seconds,
     )
     readiness_service = providers.Factory(
         ReadinessService,

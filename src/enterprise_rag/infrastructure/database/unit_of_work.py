@@ -12,6 +12,7 @@ from enterprise_rag.domain.errors import (
     ConcurrentModification,
     DuplicateDocument,
     DuplicateDocumentVersion,
+    DuplicateProcessingRecord,
     DuplicateTenantSlug,
 )
 from enterprise_rag.infrastructure.database.repositories import (
@@ -42,6 +43,7 @@ class SqlAlchemyUnitOfWork:
             self.documents = repositories.documents
             self.versions = repositories.versions
             self.chunks = repositories.chunks
+            self.processings = repositories.processings
             self._committed = False
             return self
         except BaseException:
@@ -88,6 +90,10 @@ class SqlAlchemyUnitOfWork:
                 or "document_versions.document_id, document_versions.version_number" in detail
             ):
                 raise DuplicateDocumentVersion("Document version number already exists") from exc
+            if "uq_document_processings_revision" in detail:
+                raise DuplicateProcessingRecord(
+                    "A processing record already exists for this document version and revision"
+                ) from exc
             raise
         self._committed = True
 

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from enterprise_rag.domain.repositories import (
     DocumentChunkRepository,
+    DocumentProcessingRepository,
     DocumentRepository,
     DocumentVersionRepository,
     TenantRepository,
@@ -19,6 +20,7 @@ class UnitOfWork(Protocol):
     documents: DocumentRepository
     versions: DocumentVersionRepository
     chunks: DocumentChunkRepository
+    processings: DocumentProcessingRepository
 
     async def __aenter__(self) -> Self: ...
 
@@ -73,3 +75,21 @@ class ObjectStorage(Protocol):
 
 class MessagePublisher(Protocol):
     async def publish(self, event: DocumentIngestionRequested) -> str: ...
+
+
+@dataclass(frozen=True)
+class ReceivedMessage:
+    message_id: str
+    receipt_handle: str
+    body: str
+    approximate_receive_count: int
+
+
+class MessageConsumer(Protocol):
+    async def receive_messages(
+        self, *, max_messages: int, wait_seconds: int, visibility_timeout: int
+    ) -> list[ReceivedMessage]: ...
+
+    async def delete_message(self, receipt_handle: str) -> None: ...
+
+    async def change_visibility(self, receipt_handle: str, visibility_timeout: int) -> None: ...

@@ -12,7 +12,7 @@ The object write happens before the database commit. If version persistence fail
 
 ## LocalStack
 
-`docker compose up --build` starts LocalStack with S3 and SQS. The executable ready hook creates the document bucket, `document-ingestion`, and `document-ingestion-dlq`. Configure the API endpoint as `http://localstack:4566` inside Compose and `http://localhost:4566` for a local host process. Queue URLs use LocalStack's path strategy.
+`docker compose up --build` starts LocalStack with S3 and SQS. The executable ready hook creates the document bucket, `document-ingestion`, and `document-ingestion-dlq`. M5 adds a separate consumer process; see [ingestion worker](ingestion-worker.md). Configure the API endpoint as `http://localstack:4566` inside Compose and `http://localhost:4566` for a local host process. Queue URLs use LocalStack's path strategy.
 
 ## DI lifecycle
 

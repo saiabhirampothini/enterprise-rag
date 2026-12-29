@@ -7,8 +7,11 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from enterprise_rag.application.errors import MessagePublishFailure
-from enterprise_rag.application.ports import DocumentIngestionRequested
+from enterprise_rag.application.errors import MessageConsumeFailure, MessagePublishFailure
+from enterprise_rag.application.ports import (
+    DocumentIngestionRequested,
+    ReceivedMessage,
+)
 
 
 class SqsMessagePublisher:
@@ -51,6 +54,61 @@ class SqsMessagePublisher:
             return str(result["MessageId"])
         except (ClientError, BotoCoreError, KeyError) as exc:
             raise MessagePublishFailure("Ingestion request could not be published") from exc
+
+
+class SqsMessageConsumer:
+    """Long-poll an SQS queue and expose only transport-neutral message fields."""
+
+    def __init__(self, client: Any, queue_url: str) -> None:
+        self._client = client
+        self._queue_url = queue_url
+
+    async def receive_messages(
+        self, *, max_messages: int, wait_seconds: int, visibility_timeout: int
+    ) -> list[ReceivedMessage]:
+        try:
+            response = await asyncio.to_thread(
+                self._client.receive_message,
+                QueueUrl=self._queue_url,
+                MaxNumberOfMessages=max_messages,
+                WaitTimeSeconds=wait_seconds,
+                VisibilityTimeout=visibility_timeout,
+                AttributeNames=["ApproximateReceiveCount"],
+            )
+        except (ClientError, BotoCoreError) as exc:
+            raise MessageConsumeFailure("Queue receive failed") from exc
+        return [
+            ReceivedMessage(
+                message_id=message["MessageId"],
+                receipt_handle=message["ReceiptHandle"],
+                body=message["Body"],
+                approximate_receive_count=int(
+                    message.get("Attributes", {}).get("ApproximateReceiveCount", "1")
+                ),
+            )
+            for message in response.get("Messages", [])
+        ]
+
+    async def delete_message(self, receipt_handle: str) -> None:
+        try:
+            await asyncio.to_thread(
+                self._client.delete_message,
+                QueueUrl=self._queue_url,
+                ReceiptHandle=receipt_handle,
+            )
+        except (ClientError, BotoCoreError) as exc:
+            raise MessageConsumeFailure("Queue acknowledgment failed") from exc
+
+    async def change_visibility(self, receipt_handle: str, visibility_timeout: int) -> None:
+        try:
+            await asyncio.to_thread(
+                self._client.change_message_visibility,
+                QueueUrl=self._queue_url,
+                ReceiptHandle=receipt_handle,
+                VisibilityTimeout=visibility_timeout,
+            )
+        except (ClientError, BotoCoreError) as exc:
+            raise MessageConsumeFailure("Queue visibility update failed") from exc
 
 
 async def sqs_client_resource(

@@ -39,3 +39,27 @@ class MessagePublishFailure(Exception):
 
 class UploadRejected(Exception):
     """Uploaded file metadata or size violates configured policy."""
+
+
+class InvalidIngestionMessage(Exception):
+    """A queue message is malformed or uses an unsupported schema."""
+
+
+class PermanentIngestionFailure(Exception):
+    """The source document cannot be processed successfully without a change."""
+
+    def __init__(self, failure_code: str) -> None:
+        self.failure_code = failure_code
+        super().__init__(failure_code)
+
+
+class RetryableIngestionFailure(Exception):
+    """A temporary dependency failure should be retried by SQS redelivery."""
+
+
+class ProcessingAlreadyInProgress(RetryableIngestionFailure):
+    """Another worker owns a live durable processing lease."""
+
+
+class MessageConsumeFailure(Exception):
+    """SQS receive, delete, or visibility update failed."""

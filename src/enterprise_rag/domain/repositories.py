@@ -4,6 +4,7 @@ from typing import Protocol
 from uuid import UUID
 
 from enterprise_rag.domain.documents import Document, DocumentChunk, DocumentVersion, Tenant
+from enterprise_rag.domain.processing import DocumentProcessing
 from enterprise_rag.domain.value_objects import TenantSlug
 
 
@@ -59,3 +60,19 @@ class DocumentChunkRepository(Protocol):
     ) -> list[DocumentChunk]: ...
 
     async def delete(self, chunk_id: UUID) -> bool: ...
+
+
+class DocumentProcessingRepository(Protocol):
+    async def get_by_id_for_update(self, processing_id: UUID) -> DocumentProcessing | None: ...
+
+    async def get(
+        self, document_version_id: UUID, processing_revision: str
+    ) -> DocumentProcessing | None: ...
+
+    async def get_for_update(
+        self, document_version_id: UUID, processing_revision: str
+    ) -> DocumentProcessing | None: ...
+
+    async def add(self, processing: DocumentProcessing) -> None: ...
+
+    async def update(self, processing: DocumentProcessing) -> None: ...

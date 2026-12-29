@@ -35,3 +35,7 @@ class DuplicateDocumentVersion(DomainError):
 
 class ConcurrentModification(DomainError):
     code = "concurrent_modification"
+
+
+class DuplicateProcessingRecord(DomainError):
+    code = "duplicate_processing_record"
