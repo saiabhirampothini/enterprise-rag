@@ -30,6 +30,8 @@ class JsonFormatter(logging.Formatter):
         "indexed_chunk_count",
         "failed_chunk_count",
         "failure_reasons",
+        "stage",
+        "latency_ms",
     )
 
     def format(self, record: logging.LogRecord) -> str:
@@ -56,3 +58,6 @@ def configure_logging(level: str) -> None:
     )
     for handler in logging.getLogger().handlers:
         handler.setFormatter(JsonFormatter())
+    # HTTP client logs can contain signed model download URLs.
+    for name in ("httpx", "httpx2", "httpcore", "httpcore2"):
+        logging.getLogger(name).setLevel(logging.WARNING)

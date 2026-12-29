@@ -224,3 +224,34 @@ async def test_processing_attempt_and_artifact_metadata_are_durable(uow_factory)
         assert completed.status is ProcessingStatus.COMPLETED
         assert completed.chunk_count == 3
         assert completed.artifact_key == "chunks/worker-doc/m5-v1.jsonl"
+
+
+@pytest.mark.asyncio
+async def test_conversation_records_are_tenant_scoped(engine: AsyncEngine) -> None:
+    from enterprise_rag.domain.conversations import Citation, Conversation, Message, MessageRole
+
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    def uow():
+        return SqlAlchemyUnitOfWork(sessions, SqlAlchemyRepositoryFactory())
+
+    tenant = Tenant.create("Conversation tenant", "conversation-tenant")
+    other = Tenant.create("Other", "conversation-other")
+    conversation = Conversation.create(tenant.id, "Policy")
+    citation = Citation(1, "doc", "version", "chunk", 2, "policy.pdf")
+    message = Message.create(conversation.id, MessageRole.ASSISTANT, "Policy [1]", (citation,))
+    async with uow() as transaction:
+        await transaction.tenants.add(tenant)
+        await transaction.tenants.add(other)
+        await transaction.commit()
+    async with uow() as transaction:
+        await transaction.conversations.add(conversation)
+        await transaction.commit()
+    async with uow() as transaction:
+        assert await transaction.conversations.get(tenant.id, conversation.id, for_update=True)
+        assert await transaction.conversations.append(message, expected_last_id=None)
+        await transaction.commit()
+    async with uow() as transaction:
+        assert await transaction.conversations.get(other.id, conversation.id) is None
+        assert await transaction.conversations.list_for_tenant(other.id, 0, 10) == []
+        assert await transaction.conversations.messages(conversation.id) == [message]

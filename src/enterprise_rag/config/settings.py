@@ -50,6 +50,36 @@ class Settings(BaseSettings):
     opensearch_index_name: str = Field(default="enterprise-rag-v1", min_length=1, max_length=200)
     opensearch_timeout_seconds: int = Field(default=10, ge=1, le=120)
     opensearch_max_retries: int = Field(default=3, ge=0, le=10)
+    retrieval_enabled: bool = False
+    retrieval_max_top_k: int = Field(default=50, ge=1, le=100)
+    retrieval_max_candidates: int = Field(default=200, ge=1, le=1000)
+    retrieval_default_candidates: int = Field(default=30, ge=1, le=1000)
+    retrieval_rrf_smoothing: int = Field(default=60, ge=1, le=10000)
+    retrieval_token_secret: SecretStr | None = None
+    retrieval_tenant_auth_mode: Literal["signed_token", "local_header"] = "signed_token"
+    retrieval_token_issuer: str = "enterprise-rag"
+    retrieval_token_audience: str = "enterprise-rag-retrieval"
+    reranking_strategy: Literal["none", "cross_encoder"] = "none"
+    reranking_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    reranking_model_revision: str = "233902d25c440f23af6f7d6e94d2946bac0bee0a"
+    reranking_device: str = "cpu"
+    reranking_batch_size: int = Field(default=16, ge=1, le=128)
+    rag_enabled: bool = False
+    rag_vector_candidates: int = Field(default=30, ge=1, le=1000)
+    rag_keyword_candidates: int = Field(default=30, ge=1, le=1000)
+    rag_fusion_candidates: int = Field(default=20, ge=1, le=1000)
+    rag_default_top_k: int = Field(default=5, ge=1, le=100)
+    rag_reranking_enabled: bool = True
+    rag_reranking_fallback: bool = False
+    rag_history_messages: int = Field(default=12, ge=1, le=100)
+    rag_history_tokens: int = Field(default=2048, ge=256, le=100000)
+    llm_provider: Literal["ollama"] = "ollama"
+    ollama_base_url: str = "http://localhost:11434"
+    llm_model: str = "qwen2.5:3b"
+    llm_temperature: float = Field(default=0.1, ge=0, le=2)
+    llm_max_output_tokens: int = Field(default=512, ge=1, le=8192)
+    llm_context_window: int = Field(default=8192, ge=1024, le=131072)
+    llm_timeout_seconds: int = Field(default=120, ge=1, le=1800)
     chunk_size: int = Field(default=1200, ge=100, le=20_000)
     chunk_overlap: int = Field(default=200, ge=0, le=10_000)
     database_url: SecretStr | None = None
@@ -60,6 +90,28 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_chunk_overlap(self) -> Settings:
+        if self.rag_enabled and not self.retrieval_enabled:
+            raise ValueError("RAG requires retrieval to be enabled")
+        if self.rag_default_top_k > self.rag_fusion_candidates:
+            raise ValueError("RAG top_k exceeds fusion candidates")
+        if (
+            max(self.rag_vector_candidates, self.rag_keyword_candidates, self.rag_fusion_candidates)
+            > self.retrieval_max_candidates
+        ):
+            raise ValueError("RAG candidates exceed retrieval maximum")
+        if self.llm_max_output_tokens + 256 >= self.llm_context_window:
+            raise ValueError("LLM output reserve leaves no context budget")
+        if self.retrieval_tenant_auth_mode == "local_header" and self.environment != "local":
+            raise ValueError("Local tenant headers are only allowed in the local environment")
         if self.chunk_overlap >= self.chunk_size:
             raise ValueError("chunk_overlap must be smaller than chunk_size")
+        if self.retrieval_default_candidates > self.retrieval_max_candidates:
+            raise ValueError("Default retrieval candidates exceed the maximum")
+        if self.retrieval_max_top_k > self.retrieval_max_candidates:
+            raise ValueError("Maximum top_k exceeds maximum candidates")
+        if (
+            self.retrieval_token_secret
+            and len(self.retrieval_token_secret.get_secret_value().encode()) < 32
+        ):
+            raise ValueError("Retrieval token secret must contain at least 32 bytes")
         return self

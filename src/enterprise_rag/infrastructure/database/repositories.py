@@ -1,11 +1,12 @@
 """SQLAlchemy repository adapters and domain/ORM data mapping."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from uuid import UUID
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from enterprise_rag.domain.conversations import Citation, Conversation, Message, MessageRole
 from enterprise_rag.domain.documents import (
     Document,
     DocumentChunk,
@@ -18,11 +19,13 @@ from enterprise_rag.domain.indexing import DocumentIndexing, IndexingStatus
 from enterprise_rag.domain.processing import DocumentProcessing, ProcessingStatus
 from enterprise_rag.domain.value_objects import TenantSlug
 from enterprise_rag.infrastructure.database.models import (
+    ConversationModel,
     DocumentChunkModel,
     DocumentIndexingModel,
     DocumentModel,
     DocumentProcessingModel,
     DocumentVersionModel,
+    MessageModel,
     TenantModel,
 )
 
@@ -434,8 +437,101 @@ class SqlAlchemyDocumentIndexingRepository:
         )
 
 
+class SqlAlchemyConversationRepository:
+    """Map conversation records and serialize appends under a conversation row lock."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, conversation: Conversation) -> None:
+        self._session.add(ConversationModel(**asdict(conversation)))
+
+    async def get(
+        self, tenant_id: UUID, conversation_id: UUID, *, for_update: bool = False
+    ) -> Conversation | None:
+        statement = select(ConversationModel).where(
+            ConversationModel.id == conversation_id, ConversationModel.tenant_id == tenant_id
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        model = await self._session.scalar(statement)
+        return self._conversation(model) if model else None
+
+    async def list_for_tenant(self, tenant_id: UUID, offset: int, limit: int) -> list[Conversation]:
+        models = await self._session.scalars(
+            select(ConversationModel)
+            .where(ConversationModel.tenant_id == tenant_id)
+            .order_by(ConversationModel.updated_at.desc(), ConversationModel.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [self._conversation(model) for model in models]
+
+    async def messages(self, conversation_id: UUID, limit: int | None = None) -> list[Message]:
+        statement = select(MessageModel).where(MessageModel.conversation_id == conversation_id)
+        if limit is None:
+            statement = statement.order_by(MessageModel.created_at, MessageModel.id)
+        else:
+            statement = statement.order_by(
+                MessageModel.created_at.desc(), MessageModel.id.desc()
+            ).limit(limit)
+        models = list(await self._session.scalars(statement))
+        if limit is not None:
+            models.reverse()
+        return [self._message(model) for model in models]
+
+    async def list_messages(self, conversation_id: UUID, offset: int, limit: int) -> list[Message]:
+        models = await self._session.scalars(
+            select(MessageModel)
+            .where(MessageModel.conversation_id == conversation_id)
+            .order_by(MessageModel.created_at, MessageModel.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [self._message(model) for model in models]
+
+    async def append(self, message: Message, *, expected_last_id: UUID | None) -> bool:
+        # The caller first locks the tenant scoped conversation in this transaction.
+        last = await self.messages(message.conversation_id, 1)
+        if (last[-1].id if last else None) != expected_last_id:
+            return False
+        self._session.add(
+            MessageModel(
+                id=message.id,
+                conversation_id=message.conversation_id,
+                role=message.role.value,
+                content=message.content,
+                citations=[asdict(c) for c in message.citations],
+                created_at=message.created_at,
+            )
+        )
+        model = await self._session.get(ConversationModel, message.conversation_id)
+        if model is None:
+            raise LookupError("Conversation does not exist")
+        model.updated_at = message.created_at
+        return True
+
+    @staticmethod
+    def _conversation(model: ConversationModel) -> Conversation:
+        return Conversation(
+            model.id, model.tenant_id, model.title, model.created_at, model.updated_at
+        )
+
+    @staticmethod
+    def _message(model: MessageModel) -> Message:
+        return Message(
+            model.id,
+            model.conversation_id,
+            MessageRole(model.role),
+            model.content,
+            tuple(Citation(**c) for c in model.citations),
+            model.created_at,
+        )
+
+
 @dataclass(frozen=True)
 class RepositorySet:
+    conversations: SqlAlchemyConversationRepository
     tenants: SqlAlchemyTenantRepository
     documents: SqlAlchemyDocumentRepository
     versions: SqlAlchemyDocumentVersionRepository
@@ -449,6 +545,7 @@ class SqlAlchemyRepositoryFactory:
 
     def __call__(self, session: AsyncSession) -> RepositorySet:
         return RepositorySet(
+            conversations=SqlAlchemyConversationRepository(session),
             tenants=SqlAlchemyTenantRepository(session),
             documents=SqlAlchemyDocumentRepository(session),
             versions=SqlAlchemyDocumentVersionRepository(session),

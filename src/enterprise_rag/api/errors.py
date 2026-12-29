@@ -6,6 +6,11 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from enterprise_rag.application.conversations import (
+    ConversationConflict,
+    ConversationNotFound,
+    ConversationPersistenceError,
+)
 from enterprise_rag.application.errors import (
     ConcurrentModification,
     DocumentNotFound,
@@ -19,6 +24,14 @@ from enterprise_rag.application.errors import (
     StorageFailure,
     TenantNotFound,
     UploadRejected,
+)
+from enterprise_rag.application.rag import ContextBudgetExceeded, InvalidCitation
+from enterprise_rag.application.rag_ports import LLMUnavailable
+from enterprise_rag.application.retrieval import (
+    InvalidRetrievalQuery,
+    RetrievalUnavailable,
+    TenantAuthenticationError,
+    TenantAuthenticationUnavailable,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,8 +73,60 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ObjectNotFound, upload_error_handler)
     app.add_exception_handler(StorageFailure, upload_error_handler)
     app.add_exception_handler(MessagePublishFailure, upload_error_handler)
+    app.add_exception_handler(InvalidRetrievalQuery, retrieval_error_handler)
+    app.add_exception_handler(RetrievalUnavailable, retrieval_error_handler)
+    app.add_exception_handler(TenantAuthenticationError, retrieval_error_handler)
+    app.add_exception_handler(TenantAuthenticationUnavailable, retrieval_error_handler)
+    for error in (
+        ContextBudgetExceeded,
+        InvalidCitation,
+        LLMUnavailable,
+        ConversationConflict,
+        ConversationNotFound,
+        ConversationPersistenceError,
+    ):
+        app.add_exception_handler(error, rag_error_handler)
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)
     app.add_exception_handler(Exception, unexpected_error_handler)
+
+
+async def rag_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    del request
+    if isinstance(exc, ConversationNotFound):
+        code, name, message = 404, "conversation_not_found", "Conversation not found"
+    elif isinstance(exc, ConversationConflict):
+        code, name, message = 409, "conversation_conflict", "Another turn was appended"
+    elif isinstance(exc, ContextBudgetExceeded):
+        code, name, message = 422, "context_budget_exceeded", str(exc)
+    elif isinstance(exc, InvalidCitation):
+        code, name, message = 502, "invalid_citation", "Model returned an invalid citation"
+    elif isinstance(exc, LLMUnavailable):
+        code, name, message = 503, "llm_unavailable", "Language model is unavailable"
+    else:
+        code, name, message = (
+            503,
+            "conversation_persistence_failed",
+            "Conversation storage unavailable",
+        )
+    return JSONResponse(status_code=code, content={"error": {"code": name, "message": message}})
+
+
+async def retrieval_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    del request
+    if isinstance(exc, InvalidRetrievalQuery):
+        return JSONResponse(
+            status_code=422, content={"error": {"code": "invalid_query", "message": str(exc)}}
+        )
+    if isinstance(exc, TenantAuthenticationError):
+        return JSONResponse(
+            status_code=401,
+            headers={"WWW-Authenticate": "Bearer"},
+            content={"error": {"code": "unauthorized", "message": "Valid tenant context required"}},
+        )
+    return JSONResponse(
+        status_code=503,
+        content={"error": {"code": "retrieval_unavailable", "message": "Retrieval unavailable"}},
+    )
 
 
 async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:

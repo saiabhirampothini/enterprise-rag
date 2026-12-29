@@ -86,40 +86,50 @@ class OpenSearchVectorIndex:
 
     def _ensure_index_sync(self, dimension: int) -> None:
         if not self._client.indices.exists(index=self._index_name):
-            self._client.indices.create(
-                index=self._index_name,
-                body={
-                    "settings": {"index": {"knn": True}},
-                    "mappings": {
-                        "dynamic": "strict",
-                        "properties": {
-                            "chunk_id": {"type": "keyword"},
-                            "chunk_index": {"type": "integer"},
-                            "tenant_id": {"type": "keyword"},
-                            "document_id": {"type": "keyword"},
-                            "document_version_id": {"type": "keyword"},
-                            "is_active": {"type": "boolean"},
-                            "text": {"type": "text"},
-                            "embedding": {
-                                "type": "knn_vector",
-                                "dimension": dimension,
-                                "method": {
-                                    "name": "hnsw",
-                                    "engine": "lucene",
-                                    "space_type": "cosinesimil",
-                                    "parameters": {"m": 16, "ef_construction": 128},
+            try:
+                self._client.indices.create(
+                    index=self._index_name,
+                    body={
+                        "settings": {"index": {"knn": True}},
+                        "mappings": {
+                            "dynamic": "strict",
+                            "properties": {
+                                "chunk_id": {"type": "keyword"},
+                                "chunk_index": {"type": "integer"},
+                                "tenant_id": {"type": "keyword"},
+                                "document_id": {"type": "keyword"},
+                                "document_version_id": {"type": "keyword"},
+                                "is_active": {"type": "boolean"},
+                                "text": {"type": "text"},
+                                "embedding": {
+                                    "type": "knn_vector",
+                                    "dimension": dimension,
+                                    "method": {
+                                        "name": "hnsw",
+                                        "engine": "lucene",
+                                        "space_type": "cosinesimil",
+                                        "parameters": {"m": 16, "ef_construction": 128},
+                                    },
                                 },
+                                "source_metadata": {"type": "object", "dynamic": False},
+                                "page_number": {"type": "integer"},
+                                "embedding_model": {"type": "keyword"},
+                                "embedding_model_revision": {"type": "keyword"},
+                                "processing_revision": {"type": "keyword"},
                             },
-                            "source_metadata": {"type": "object", "dynamic": False},
-                            "page_number": {"type": "integer"},
-                            "embedding_model": {"type": "keyword"},
-                            "embedding_model_revision": {"type": "keyword"},
-                            "processing_revision": {"type": "keyword"},
                         },
                     },
-                },
-            )
-            return
+                )
+                return
+            except Exception as exc:
+                # API and worker can provision the index concurrently at startup.
+                details = getattr(exc, "info", None)
+                error = details.get("error") if isinstance(details, dict) else None
+                if (
+                    not isinstance(error, dict)
+                    or error.get("type") != "resource_already_exists_exception"
+                ):
+                    raise
         mapping = self._client.indices.get_mapping(index=self._index_name)
         try:
             properties = mapping[self._index_name]["mappings"]["properties"]

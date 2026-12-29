@@ -39,6 +39,7 @@ class SqlAlchemyUnitOfWork:
         try:
             await self._session.begin()
             repositories = self._repository_factory(self._session)
+            self.conversations = repositories.conversations
             self.tenants = repositories.tenants
             self.documents = repositories.documents
             self.versions = repositories.versions

@@ -63,9 +63,11 @@ uv run ruff format --check .
 docker compose up --build
 ```
 
-Compose runs PostgreSQL, LocalStack (S3/SQS), OpenSearch, the API, the ingestion worker, and the indexing worker. Set a local `POSTGRES_PASSWORD` in `.env` using the placeholder from `.env.example`, then apply schema changes with `docker compose run --rm api uv run --no-sync alembic upgrade head`. Ports bind to localhost. A LocalStack ready hook creates the document bucket and both work queues with dead-letter queues. Only the indexing worker installs PyTorch and Sentence Transformers. OpenSearch security is disabled for localhost development. The embedding model is cached in a named volume.
+Compose runs PostgreSQL, LocalStack (S3/SQS), OpenSearch, the API, the ingestion worker, and the indexing worker. Set a local `POSTGRES_PASSWORD` in `.env` using the placeholder from `.env.example`, then apply schema changes with `docker compose run --rm api uv run --no-sync alembic upgrade head`. Ports bind to localhost. A LocalStack ready hook creates the document bucket and both work queues with dead-letter queues. The API and indexing worker install PyTorch and Sentence Transformers for retrieval and indexing. OpenSearch security is disabled for localhost development. The embedding model is cached in a named volume.
 
 For M6 design and operator details, see [embeddings and indexing](docs/embeddings-and-indexing.md), [ADR 0010](docs/architecture-decisions/0010-embedding-provider-abstraction.md), and [ADR 0011](docs/architecture-decisions/0011-opensearch-vector-index.md).
+
+For M7 search modes, tenant credentials, configuration and API examples, see [retrieval](docs/retrieval.md).
 
 ## Tests
 
@@ -76,3 +78,9 @@ TEST_DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:5432/enterprise_r
 ```
 
 The integration fixture refuses to run against a database without that suffix and creates/drops tables only in the named test database. See [database design](docs/database-design.md) and [architecture](docs/architecture.md).
+
+## M8 RAG generation
+
+The local RAG API adds hybrid retrieval, cross encoder reranking, Ollama generation, citations and conversations. See [RAG generation and conversations](docs/rag-generation.md) for setup, migration, configuration, API examples and limitations.
+
+Start the optional Ollama profile and pull `qwen2.5:3b` before calling `POST /rag/query`. Apply Alembic migration `0006_conversations` for conversation endpoints.

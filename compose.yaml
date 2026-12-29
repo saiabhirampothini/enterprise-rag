@@ -18,11 +18,13 @@ services:
     build:
       context: .
       args:
-        WITH_INDEXING: "0"
+        WITH_INDEXING: "1"
     depends_on:
       postgres:
         condition: service_healthy
       localstack:
+        condition: service_healthy
+      opensearch:
         condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
@@ -37,6 +39,16 @@ services:
       ENTERPRISE_RAG_LOCALSTACK_ENDPOINT_URL: http://localstack:4566
       ENTERPRISE_RAG_DOCUMENTS_BUCKET: ${ENTERPRISE_RAG_DOCUMENTS_BUCKET:-enterprise-rag-documents}
       ENTERPRISE_RAG_SQS_QUEUE_URL: http://localstack:4566/queue/us-east-1/000000000000/document-ingestion
+      ENTERPRISE_RAG_RETRIEVAL_ENABLED: ${ENTERPRISE_RAG_RETRIEVAL_ENABLED:-true}
+      ENTERPRISE_RAG_RAG_ENABLED: ${ENTERPRISE_RAG_RAG_ENABLED:-true}
+      ENTERPRISE_RAG_OLLAMA_BASE_URL: ${ENTERPRISE_RAG_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      ENTERPRISE_RAG_RETRIEVAL_TOKEN_SECRET: ${ENTERPRISE_RAG_RETRIEVAL_TOKEN_SECRET:-}
+      ENTERPRISE_RAG_OPENSEARCH_ENDPOINT_URL: http://opensearch:9200
+      ENTERPRISE_RAG_OPENSEARCH_VERIFY_CERTS: "false"
+      ENTERPRISE_RAG_OPENSEARCH_INDEX_NAME: ${ENTERPRISE_RAG_OPENSEARCH_INDEX_NAME:-enterprise-rag-v1}
+      ENTERPRISE_RAG_EMBEDDING_MODEL: ${ENTERPRISE_RAG_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      ENTERPRISE_RAG_EMBEDDING_MODEL_REVISION: ${ENTERPRISE_RAG_EMBEDDING_MODEL_REVISION:-5c38ec7c405ec4b44b94cc5a9bb96e735b38267a}
+      HF_HOME: /model-cache
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
       AWS_DEFAULT_REGION: us-east-1
@@ -45,6 +57,10 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
+    volumes:
+      - embedding_model_cache:/model-cache
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
   ingestion-worker:
     build:
       context: .
@@ -155,9 +171,17 @@ services:
       interval: 10s
       timeout: 5s
       retries: 15
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
 
 volumes:
   postgres_data:
   localstack_data:
   opensearch_data:
   embedding_model_cache:
+  ollama_models:

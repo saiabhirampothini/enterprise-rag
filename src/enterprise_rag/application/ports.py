@@ -6,6 +6,7 @@ from types import TracebackType
 from typing import BinaryIO, Protocol, Self
 from uuid import UUID
 
+from enterprise_rag.domain.conversation_repository import ConversationRepository
 from enterprise_rag.domain.repositories import (
     DocumentChunkRepository,
     DocumentIndexingRepository,
@@ -18,6 +19,7 @@ from enterprise_rag.domain.repositories import (
 
 class UnitOfWork(Protocol):
     tenants: TenantRepository
+    conversations: ConversationRepository
     documents: DocumentRepository
     versions: DocumentVersionRepository
     chunks: DocumentChunkRepository

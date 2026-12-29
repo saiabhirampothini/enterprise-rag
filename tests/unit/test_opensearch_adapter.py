@@ -102,6 +102,21 @@ async def test_provisioning_sets_dimension_hnsw_and_rejects_mismatch() -> None:
 
 
 @pytest.mark.asyncio
+async def test_concurrent_index_creation_checks_existing_mapping() -> None:
+    class AlreadyExists(Exception):
+        info = {"error": {"type": "resource_already_exists_exception"}}
+
+    class ConcurrentIndices(FakeIndices):
+        def create(self, *, index: str, body: dict[str, object]) -> None:
+            self.exists_value = True
+            raise AlreadyExists()
+
+    client = FakeClient()
+    client.indices = ConcurrentIndices()
+    await OpenSearchVectorIndex(client, "shared").ensure_index(384)
+
+
+@pytest.mark.asyncio
 async def test_bulk_inspects_each_response_and_uses_deterministic_ids() -> None:
     client = FakeClient()
     index = OpenSearchVectorIndex(client, "tenant-shared-v1")

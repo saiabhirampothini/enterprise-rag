@@ -6,6 +6,7 @@ from collections.abc import Iterator
 
 from dependency_injector import containers, providers
 
+from enterprise_rag.application.conversations import ConversationService
 from enterprise_rag.application.documents import DocumentManagementService
 from enterprise_rag.application.indexing import DocumentIndexingService
 from enterprise_rag.application.indexing_worker import IndexingWorker
@@ -15,10 +16,16 @@ from enterprise_rag.application.processing_pipeline import (
     RecursiveCharacterChunker,
     TextPreprocessor,
 )
+from enterprise_rag.application.rag import ContextBuilder, RagService
 from enterprise_rag.application.readiness import ReadinessService
+from enterprise_rag.application.retrieval import ReciprocalRankFusion, RetrievalService
 from enterprise_rag.application.uploads import DocumentUploadService
 from enterprise_rag.application.worker import IngestionWorker
 from enterprise_rag.config.settings import Settings
+from enterprise_rag.infrastructure.auth.tenant_token import (
+    LocalTenantHeaderResolver,
+    SignedTenantTokenResolver,
+)
 from enterprise_rag.infrastructure.database.connection import (
     create_session_factory,
     database_engine_resource,
@@ -36,13 +43,19 @@ from enterprise_rag.infrastructure.messaging.sqs import (
     sqs_client_resource,
 )
 from enterprise_rag.infrastructure.object_storage.s3 import S3ObjectStorage, s3_client_resource
+from enterprise_rag.infrastructure.ollama import OllamaLLM, ollama_client_resource
 from enterprise_rag.infrastructure.parsers.docx import DocxDocumentParser
 from enterprise_rag.infrastructure.parsers.pdf import PdfDocumentParser
 from enterprise_rag.infrastructure.parsers.text import PlainTextDocumentParser
+from enterprise_rag.infrastructure.reranking.cross_encoder import (
+    CrossEncoderReranker,
+    cross_encoder_resource,
+)
 from enterprise_rag.infrastructure.search.opensearch import (
     OpenSearchVectorIndex,
     opensearch_client_resource,
 )
+from enterprise_rag.infrastructure.search.retrieval import OpenSearchRetrievalAdapter
 from enterprise_rag.observability.logging import configure_logging
 
 
@@ -64,6 +77,14 @@ def configure_container(container: Container, settings: Settings | None = None) 
         configured_settings.database_url.get_secret_value()
         if configured_settings.database_url
         else None
+    )
+    config_values["retrieval_token_secret"] = (
+        configured_settings.retrieval_token_secret.get_secret_value()
+        if configured_settings.retrieval_token_secret
+        else None
+    )
+    config_values["rag_reranking_strategy"] = (
+        "cross_encoder" if configured_settings.rag_reranking_enabled else "none"
     )
     container.config.from_dict(config_values)
     return configured_settings
@@ -224,6 +245,97 @@ class Container(containers.DeclarativeContainer):
         concurrency=config.indexing_concurrency,
         wait_seconds=config.sqs_wait_time_seconds,
         visibility_timeout=config.sqs_visibility_timeout_seconds,
+    )
+    tenant_context_resolver = providers.Selector(
+        config.retrieval_tenant_auth_mode,
+        signed_token=providers.Factory(
+            SignedTenantTokenResolver,
+            secret=config.retrieval_token_secret,
+            issuer=config.retrieval_token_issuer,
+            audience=config.retrieval_token_audience,
+        ),
+        local_header=providers.Factory(LocalTenantHeaderResolver),
+    )
+    retrieval_search = providers.Factory(
+        OpenSearchRetrievalAdapter,
+        client=opensearch_client,
+        index_name=config.opensearch_index_name,
+    )
+    cross_encoder_model = providers.Resource(
+        cross_encoder_resource,
+        model=config.reranking_model,
+        revision=config.reranking_model_revision,
+        device=config.reranking_device,
+    )
+    reranker = providers.Selector(
+        config.reranking_strategy,
+        none=providers.Object(None),
+        cross_encoder=providers.Factory(
+            CrossEncoderReranker, model=cross_encoder_model, batch_size=config.reranking_batch_size
+        ),
+    )
+    rank_fusion = providers.Factory(ReciprocalRankFusion, smoothing=config.retrieval_rrf_smoothing)
+    retrieval_service = providers.Factory(
+        RetrievalService,
+        search=retrieval_search,
+        embeddings=embedding_provider,
+        fusion=rank_fusion,
+        reranker=reranker,
+        max_candidates=config.retrieval_max_candidates,
+        max_top_k=config.retrieval_max_top_k,
+    )
+    rag_reranker = providers.Selector(
+        config.rag_reranking_strategy,
+        none=providers.Object(None),
+        cross_encoder=providers.Factory(
+            CrossEncoderReranker, model=cross_encoder_model, batch_size=config.reranking_batch_size
+        ),
+    )
+    rag_retrieval = providers.Factory(
+        RetrievalService,
+        search=retrieval_search,
+        embeddings=embedding_provider,
+        fusion=rank_fusion,
+        reranker=rag_reranker,
+        max_candidates=config.retrieval_max_candidates,
+        max_top_k=config.retrieval_max_top_k,
+    )
+    ollama_client = providers.Resource(
+        ollama_client_resource, base_url=config.ollama_base_url, timeout=config.llm_timeout_seconds
+    )
+    llm = providers.Selector(
+        config.llm_provider,
+        ollama=providers.Factory(
+            OllamaLLM,
+            client=ollama_client,
+            model=config.llm_model,
+            temperature=config.llm_temperature,
+            max_output_tokens=config.llm_max_output_tokens,
+            context_window=config.llm_context_window,
+        ),
+    )
+    context_builder = providers.Factory(
+        ContextBuilder,
+        context_window=config.llm_context_window,
+        output_tokens=config.llm_max_output_tokens,
+        history_tokens=config.rag_history_tokens,
+    )
+    rag_service = providers.Factory(
+        RagService,
+        retrieval=rag_retrieval,
+        llm=llm,
+        context=context_builder,
+        vector_k=config.rag_vector_candidates,
+        keyword_k=config.rag_keyword_candidates,
+        fusion_k=config.rag_fusion_candidates,
+        rerank_default=config.rag_reranking_enabled,
+        rerank_fallback=config.rag_reranking_fallback,
+    )
+    conversation_service = providers.Factory(
+        ConversationService,
+        uow_factory=unit_of_work.provider,
+        rag=rag_service,
+        history_messages=config.rag_history_messages,
     )
 
 
