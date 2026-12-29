@@ -1,5 +1,8 @@
 # Enterprise RAG Platform
 
+For the complete system design, dependency flow, data model, and end-to-end
+processing paths, start with the [architecture guide](ARCHITECTURE.md).
+
 M1 established the Python/FastAPI foundation. M2 adds PostgreSQL persistence for tenant and document management, SQLAlchemy async repositories, a Unit of Work, and Alembic migrations. M3 adds document revisions and version metadata. M4 adds S3-compatible object storage and SQS ingestion dispatch. M5 adds a separate worker that parses supported documents and stores chunk artifacts; it does not include embeddings or search integration.
 
 ## Requirements
