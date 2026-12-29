@@ -1,6 +1,7 @@
 """SQS adapter for versioned ingestion request events."""
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -9,6 +10,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from enterprise_rag.application.errors import MessageConsumeFailure, MessagePublishFailure
 from enterprise_rag.application.ports import (
+    DocumentIndexingRequested,
     DocumentIngestionRequested,
     ReceivedMessage,
 )
@@ -19,21 +21,8 @@ class SqsMessagePublisher:
         self._client = client
         self._queue_url = queue_url
 
-    async def publish(self, event: DocumentIngestionRequested) -> str:
-        body = json.dumps(
-            {
-                "event_id": str(event.event_id),
-                "event_type": event.event_type,
-                "schema_version": event.schema_version,
-                "tenant_id": str(event.tenant_id),
-                "document_id": str(event.document_id),
-                "document_version_id": str(event.document_version_id),
-                "storage_key": event.storage_key,
-                "correlation_id": event.correlation_id,
-                "created_at": event.created_at.isoformat(),
-            },
-            separators=(",", ":"),
-        )
+    async def publish(self, event: DocumentIngestionRequested | DocumentIndexingRequested) -> str:
+        body = json.dumps(dataclasses.asdict(event), default=str, separators=(",", ":"))
         try:
             result = await asyncio.to_thread(
                 self._client.send_message,
@@ -53,7 +42,7 @@ class SqsMessagePublisher:
             )
             return str(result["MessageId"])
         except (ClientError, BotoCoreError, KeyError) as exc:
-            raise MessagePublishFailure("Ingestion request could not be published") from exc
+            raise MessagePublishFailure("Queue event could not be published") from exc
 
 
 class SqsMessageConsumer:

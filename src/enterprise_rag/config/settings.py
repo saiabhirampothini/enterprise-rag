@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     localstack_endpoint_url: str = "http://localhost:4566"
     documents_bucket: str = "enterprise-rag-documents"
     sqs_queue_url: str = "http://localhost:4566/queue/us-east-1/000000000000/document-ingestion"
+    indexing_queue_url: str = "http://localhost:4566/queue/us-east-1/000000000000/document-indexing"
     max_upload_bytes: int = Field(default=26_214_400, ge=1, le=1_073_741_824)
     allowed_upload_content_types: str = (
         "application/pdf,text/plain,"
@@ -36,6 +37,19 @@ class Settings(BaseSettings):
     sqs_visibility_timeout_seconds: int = Field(default=60, ge=10, le=43_200)
     processing_lease_seconds: int = Field(default=180, ge=30, le=86_400)
     processing_revision: str = Field(default="m5-v1", min_length=1, max_length=100)
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_model_revision: str = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+    embedding_device: str = "cpu"
+    embedding_batch_size: int = Field(default=32, ge=1, le=512)
+    indexing_concurrency: int = Field(default=2, ge=1, le=32)
+    indexing_lease_seconds: int = Field(default=300, ge=30, le=86_400)
+    opensearch_endpoint_url: str = "http://localhost:9200"
+    opensearch_username: str | None = None
+    opensearch_password: SecretStr | None = None
+    opensearch_verify_certs: bool = True
+    opensearch_index_name: str = Field(default="enterprise-rag-v1", min_length=1, max_length=200)
+    opensearch_timeout_seconds: int = Field(default=10, ge=1, le=120)
+    opensearch_max_retries: int = Field(default=3, ge=0, le=10)
     chunk_size: int = Field(default=1200, ge=100, le=20_000)
     chunk_overlap: int = Field(default=200, ge=0, le=10_000)
     database_url: SecretStr | None = None

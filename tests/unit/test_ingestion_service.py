@@ -12,7 +12,7 @@ from enterprise_rag.application.errors import (
 )
 from enterprise_rag.application.ingestion import DocumentIngestionService, IngestionOutcome
 from enterprise_rag.application.ingestion_messages import DocumentIngestionEvent
-from enterprise_rag.application.ports import StoredObject
+from enterprise_rag.application.ports import DocumentIndexingRequested, StoredObject
 from enterprise_rag.application.processing_pipeline import (
     ParserRegistry,
     RecursiveCharacterChunker,
@@ -111,7 +111,16 @@ class MemoryStorage:
         return StoredObject(key, len(self.objects[key]), content_type)
 
 
-def make_service(*, source_exists: bool = True):
+class MemoryPublisher:
+    def __init__(self) -> None:
+        self.events: list[DocumentIndexingRequested] = []
+
+    async def publish(self, event):
+        self.events.append(event)
+        return str(event.event_id)
+
+
+def make_service(*, source_exists: bool = True, indexing_publisher: MemoryPublisher | None = None):
     tenant_id = uuid4()
     document = Document.register(tenant_id, "external", "Title", "upload://source")
     storage_key = f"documents/{tenant_id}/{document.id}/version/source.txt"
@@ -144,6 +153,7 @@ def make_service(*, source_exists: bool = True):
         chunker=RecursiveCharacterChunker(chunk_size=20, overlap=4),
         processing_revision="m5-v1",
         lease_seconds=90,
+        indexing_publisher=indexing_publisher,
     )
     event = DocumentIngestionEvent(
         event_id=uuid4(),
@@ -178,6 +188,25 @@ async def test_ingestion_persists_jsonl_artifact_and_duplicate_is_idempotent() -
     assert await service.process(event) is IngestionOutcome.ALREADY_COMPLETED
     assert len(storage.uploaded_keys) == upload_count
     assert record.attempt_count == 1
+
+
+@pytest.mark.asyncio
+async def test_completed_chunk_artifact_publishes_idempotent_index_request() -> None:
+    publisher = MemoryPublisher()
+    service, event, _, _ = make_service(indexing_publisher=publisher)
+    assert await service.process(event) is IngestionOutcome.COMPLETED
+    assert len(publisher.events) == 1
+    request = publisher.events[0]
+    assert request.event_type == "document.indexing_requested"
+    assert request.schema_version == 1
+    assert request.tenant_id == event.tenant_id
+    assert request.document_version_id == event.document_version_id
+    assert request.chunk_artifact_key.startswith("chunks/")
+    assert request.processing_revision == "m5-v1"
+
+    assert await service.process(event) is IngestionOutcome.ALREADY_COMPLETED
+    assert len(publisher.events) == 2
+    assert publisher.events[1].event_id == request.event_id
 
 
 @pytest.mark.asyncio

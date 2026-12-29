@@ -7,7 +7,14 @@ from fastapi import FastAPI
 
 from enterprise_rag.api.errors import register_exception_handlers
 from enterprise_rag.api.routes import router
-from enterprise_rag.container import Container, configure_container
+from enterprise_rag.container import (
+    Container,
+    configure_container,
+    initialize_resources,
+    shutdown_resources,
+)
+
+API_RESOURCES = ("logging", "database_engine", "s3_client", "sqs_client")
 
 
 def create_app(container: Container | None = None) -> FastAPI:
@@ -18,7 +25,7 @@ def create_app(container: Container | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         try:
-            await app_container.init_resources()
+            await initialize_resources(app_container, API_RESOURCES)
             readiness_service = await app_container.readiness_service()
             if not await readiness_service.is_ready():
                 raise RuntimeError("Database connectivity check failed during startup")
@@ -33,7 +40,7 @@ def create_app(container: Container | None = None) -> FastAPI:
             yield
         finally:
             application.state.ready = False
-            await app_container.shutdown_resources()
+            await shutdown_resources(app_container, API_RESOURCES)
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
     app.include_router(router)

@@ -15,7 +15,10 @@ services:
       timeout: 3s
       retries: 10
   api:
-    build: .
+    build:
+      context: .
+      args:
+        WITH_INDEXING: "0"
     depends_on:
       postgres:
         condition: service_healthy
@@ -43,7 +46,10 @@ services:
       timeout: 3s
       retries: 3
   ingestion-worker:
-    build: .
+    build:
+      context: .
+      args:
+        WITH_INDEXING: "0"
     command: ["uv", "run", "--no-sync", "python", "-m", "enterprise_rag.worker_entrypoint"]
     depends_on:
       postgres:
@@ -61,9 +67,66 @@ services:
       ENTERPRISE_RAG_LOCALSTACK_ENDPOINT_URL: http://localstack:4566
       ENTERPRISE_RAG_DOCUMENTS_BUCKET: ${ENTERPRISE_RAG_DOCUMENTS_BUCKET:-enterprise-rag-documents}
       ENTERPRISE_RAG_SQS_QUEUE_URL: http://localstack:4566/queue/us-east-1/000000000000/document-ingestion
+      ENTERPRISE_RAG_INDEXING_QUEUE_URL: http://localstack:4566/queue/us-east-1/000000000000/document-indexing
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
       AWS_DEFAULT_REGION: us-east-1
+    restart: unless-stopped
+  opensearch:
+    image: opensearchproject/opensearch:3.3.0
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+  indexing-worker:
+    build:
+      context: .
+      args:
+        WITH_INDEXING: "1"
+    command: ["uv", "run", "--no-sync", "python", "-m", "enterprise_rag.indexing_worker_entrypoint"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ENTERPRISE_RAG_ENVIRONMENT: ${ENTERPRISE_RAG_ENVIRONMENT:-local}
+      ENTERPRISE_RAG_LOG_LEVEL: ${ENTERPRISE_RAG_LOG_LEVEL:-INFO}
+      ENTERPRISE_RAG_DATABASE_URL: postgresql+asyncpg://enterprise_rag:${POSTGRES_PASSWORD}@postgres:5432/enterprise_rag
+      ENTERPRISE_RAG_CLOUD_BACKEND: localstack
+      ENTERPRISE_RAG_LOCALSTACK_ENDPOINT_URL: http://localstack:4566
+      ENTERPRISE_RAG_DOCUMENTS_BUCKET: ${ENTERPRISE_RAG_DOCUMENTS_BUCKET:-enterprise-rag-documents}
+      ENTERPRISE_RAG_SQS_QUEUE_URL: http://localstack:4566/queue/us-east-1/000000000000/document-ingestion
+      ENTERPRISE_RAG_INDEXING_QUEUE_URL: http://localstack:4566/queue/us-east-1/000000000000/document-indexing
+      ENTERPRISE_RAG_OPENSEARCH_ENDPOINT_URL: http://opensearch:9200
+      ENTERPRISE_RAG_OPENSEARCH_VERIFY_CERTS: "false"
+      ENTERPRISE_RAG_OPENSEARCH_INDEX_NAME: ${ENTERPRISE_RAG_OPENSEARCH_INDEX_NAME:-enterprise-rag-v1}
+      ENTERPRISE_RAG_EMBEDDING_MODEL: ${ENTERPRISE_RAG_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      ENTERPRISE_RAG_EMBEDDING_MODEL_REVISION: ${ENTERPRISE_RAG_EMBEDDING_MODEL_REVISION:-5c38ec7c405ec4b44b94cc5a9bb96e735b38267a}
+      ENTERPRISE_RAG_EMBEDDING_BATCH_SIZE: ${ENTERPRISE_RAG_EMBEDDING_BATCH_SIZE:-32}
+      ENTERPRISE_RAG_INDEXING_CONCURRENCY: ${ENTERPRISE_RAG_INDEXING_CONCURRENCY:-2}
+      ENTERPRISE_RAG_INDEXING_LEASE_SECONDS: ${ENTERPRISE_RAG_INDEXING_LEASE_SECONDS:-300}
+      ENTERPRISE_RAG_EMBEDDING_DEVICE: ${ENTERPRISE_RAG_EMBEDDING_DEVICE:-cpu}
+      HF_HOME: /model-cache
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - embedding_model_cache:/model-cache
     restart: unless-stopped
   localstack:
     image: localstack/localstack:4
@@ -87,6 +150,8 @@ services:
           awslocal s3api head-bucket --bucket "$${ENTERPRISE_RAG_DOCUMENTS_BUCKET}" >/dev/null
           && awslocal sqs get-queue-url --queue-name document-ingestion >/dev/null
           && awslocal sqs get-queue-url --queue-name document-ingestion-dlq >/dev/null
+          && awslocal sqs get-queue-url --queue-name document-indexing >/dev/null
+          && awslocal sqs get-queue-url --queue-name document-indexing-dlq >/dev/null
       interval: 10s
       timeout: 5s
       retries: 15
@@ -94,3 +159,5 @@ services:
 volumes:
   postgres_data:
   localstack_data:
+  opensearch_data:
+  embedding_model_cache:

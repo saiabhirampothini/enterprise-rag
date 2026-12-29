@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from dependency_injector import containers, providers
 
 from enterprise_rag.application.documents import DocumentManagementService
+from enterprise_rag.application.indexing import DocumentIndexingService
+from enterprise_rag.application.indexing_worker import IndexingWorker
 from enterprise_rag.application.ingestion import DocumentIngestionService
 from enterprise_rag.application.processing_pipeline import (
     ParserRegistry,
@@ -24,6 +26,10 @@ from enterprise_rag.infrastructure.database.connection import (
 from enterprise_rag.infrastructure.database.health import SqlAlchemyDatabaseHealthCheck
 from enterprise_rag.infrastructure.database.repositories import SqlAlchemyRepositoryFactory
 from enterprise_rag.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
+from enterprise_rag.infrastructure.embeddings.sentence_transformers import (
+    SentenceTransformersEmbeddingProvider,
+    sentence_transformer_model_resource,
+)
 from enterprise_rag.infrastructure.messaging.sqs import (
     SqsMessageConsumer,
     SqsMessagePublisher,
@@ -33,6 +39,10 @@ from enterprise_rag.infrastructure.object_storage.s3 import S3ObjectStorage, s3_
 from enterprise_rag.infrastructure.parsers.docx import DocxDocumentParser
 from enterprise_rag.infrastructure.parsers.pdf import PdfDocumentParser
 from enterprise_rag.infrastructure.parsers.text import PlainTextDocumentParser
+from enterprise_rag.infrastructure.search.opensearch import (
+    OpenSearchVectorIndex,
+    opensearch_client_resource,
+)
 from enterprise_rag.observability.logging import configure_logging
 
 
@@ -102,6 +112,12 @@ class Container(containers.DeclarativeContainer):
     message_consumer = providers.Factory(
         SqsMessageConsumer, client=sqs_client, queue_url=config.sqs_queue_url
     )
+    indexing_message_publisher = providers.Factory(
+        SqsMessagePublisher, client=sqs_client, queue_url=config.indexing_queue_url
+    )
+    indexing_message_consumer = providers.Factory(
+        SqsMessageConsumer, client=sqs_client, queue_url=config.indexing_queue_url
+    )
     session_factory = providers.Factory(create_session_factory, engine=database_engine)
     repository_factory = providers.Factory(SqlAlchemyRepositoryFactory)
     unit_of_work = providers.Factory(
@@ -148,6 +164,7 @@ class Container(containers.DeclarativeContainer):
         chunker=chunker,
         processing_revision=config.processing_revision,
         lease_seconds=config.processing_lease_seconds,
+        indexing_publisher=indexing_message_publisher,
     )
     ingestion_worker = providers.Factory(
         IngestionWorker,
@@ -161,3 +178,69 @@ class Container(containers.DeclarativeContainer):
         ReadinessService,
         database=providers.Factory(SqlAlchemyDatabaseHealthCheck, engine=database_engine),
     )
+    embedding_model_resource = providers.Resource(
+        sentence_transformer_model_resource,
+        model_identifier=config.embedding_model,
+        model_revision=config.embedding_model_revision,
+        device=config.embedding_device,
+    )
+    embedding_provider = providers.Singleton(
+        SentenceTransformersEmbeddingProvider,
+        model=embedding_model_resource,
+        model_identifier=config.embedding_model,
+        model_revision=config.embedding_model_revision,
+    )
+    opensearch_client = providers.Resource(
+        opensearch_client_resource,
+        endpoint_url=config.opensearch_endpoint_url,
+        username=config.opensearch_username,
+        password=config.opensearch_password,
+        cloud_backend=config.cloud_backend,
+        region=config.aws_region,
+        profile=config.aws_profile,
+        verify_certs=config.opensearch_verify_certs,
+        timeout_seconds=config.opensearch_timeout_seconds,
+        max_retries=config.opensearch_max_retries,
+    )
+    vector_index = providers.Factory(
+        OpenSearchVectorIndex,
+        client=opensearch_client,
+        index_name=config.opensearch_index_name,
+    )
+    document_indexing_service = providers.Factory(
+        DocumentIndexingService,
+        unit_of_work_factory=unit_of_work.provider,
+        storage=object_storage,
+        embeddings=embedding_provider,
+        vector_index=vector_index,
+        batch_size=config.embedding_batch_size,
+        processing_revision=config.processing_revision,
+        lease_seconds=config.indexing_lease_seconds,
+    )
+    indexing_worker = providers.Factory(
+        IndexingWorker,
+        consumer=indexing_message_consumer,
+        indexing=document_indexing_service,
+        concurrency=config.indexing_concurrency,
+        wait_seconds=config.sqs_wait_time_seconds,
+        visibility_timeout=config.sqs_visibility_timeout_seconds,
+    )
+
+
+async def initialize_resources(container: Container, names: tuple[str, ...]) -> None:
+    """Start only process-relevant Resource providers, preserving worker isolation."""
+    from inspect import isawaitable
+
+    for name in names:
+        result = getattr(container, name).init()
+        if isawaitable(result):
+            await result
+
+
+async def shutdown_resources(container: Container, names: tuple[str, ...]) -> None:
+    from inspect import isawaitable
+
+    for name in reversed(names):
+        result = getattr(container, name).shutdown()
+        if isawaitable(result):
+            await result

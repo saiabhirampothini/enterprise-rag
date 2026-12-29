@@ -29,7 +29,7 @@ uv run alembic downgrade -1
 uv run alembic revision --autogenerate -m "describe schema change"
 ```
 
-The app and worker verify database connectivity during startup. They do not create or alter the production schema; Alembic owns schema changes. M3 adds `0002_document_revision` for optimistic document updates. M4 adds `0003_document_storage_metadata` for document version storage metadata. M5 adds `0004_document_processing` for durable per-version processing attempts and artifact metadata.
+The app and workers verify database connectivity during startup. They do not create or alter the production schema; Alembic owns schema changes. M3 adds `0002_document_revision` for optimistic document updates. M4 adds `0003_document_storage_metadata` for document version storage metadata. M5 adds `0004_document_processing` for durable per-version processing attempts and artifact metadata. M6 adds `0005_document_indexing` for model-specific indexing state.
 
 ## Document management API
 
@@ -63,7 +63,9 @@ uv run ruff format --check .
 docker compose up --build
 ```
 
-Compose runs PostgreSQL, LocalStack (S3/SQS), the API, and the ingestion worker. Set a local `POSTGRES_PASSWORD` in `.env` using the placeholder from `.env.example`, then apply schema changes with `docker compose run --rm api uv run --no-sync alembic upgrade head`. Ports bind to localhost. An executable LocalStack ready hook creates the document bucket, ingestion queue, and dead-letter queue. The worker starts after PostgreSQL and LocalStack are healthy.
+Compose runs PostgreSQL, LocalStack (S3/SQS), OpenSearch, the API, the ingestion worker, and the indexing worker. Set a local `POSTGRES_PASSWORD` in `.env` using the placeholder from `.env.example`, then apply schema changes with `docker compose run --rm api uv run --no-sync alembic upgrade head`. Ports bind to localhost. A LocalStack ready hook creates the document bucket and both work queues with dead-letter queues. Only the indexing worker installs PyTorch and Sentence Transformers. OpenSearch security is disabled for localhost development. The embedding model is cached in a named volume.
+
+For M6 design and operator details, see [embeddings and indexing](docs/embeddings-and-indexing.md), [ADR 0010](docs/architecture-decisions/0010-embedding-provider-abstraction.md), and [ADR 0011](docs/architecture-decisions/0011-opensearch-vector-index.md).
 
 ## Tests
 

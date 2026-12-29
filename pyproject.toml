@@ -18,6 +18,13 @@ dependencies = [
     "uvicorn[standard]>=0.42.0,<1",
 ]
 
+[project.optional-dependencies]
+indexing = [
+    "sentence-transformers>=5.2,<6",
+    "torch>=2.10,<3",
+    "opensearch-py>=3,<4",
+]
+
 [dependency-groups]
 dev = [
     "httpx>=0.28.1,<1",

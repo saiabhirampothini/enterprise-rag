@@ -19,7 +19,12 @@ from enterprise_rag.application.errors import (
     RetryableIngestionFailure,
 )
 from enterprise_rag.application.ingestion_messages import DocumentIngestionEvent
-from enterprise_rag.application.ports import ObjectStorage, UnitOfWork
+from enterprise_rag.application.ports import (
+    DocumentIndexingRequested,
+    MessagePublisher,
+    ObjectStorage,
+    UnitOfWork,
+)
 from enterprise_rag.application.processing_pipeline import (
     Chunker,
     ParserRegistry,
@@ -47,6 +52,7 @@ class DocumentIngestionService:
         chunker: Chunker,
         processing_revision: str,
         lease_seconds: int,
+        indexing_publisher: MessagePublisher | None = None,
     ) -> None:
         self._unit_of_work_factory = unit_of_work_factory
         self._storage = storage
@@ -55,12 +61,14 @@ class DocumentIngestionService:
         self._chunker = chunker
         self._processing_revision = processing_revision
         self._lease_seconds = lease_seconds
+        self._indexing_publisher = indexing_publisher
 
     async def process(self, event: DocumentIngestionEvent) -> IngestionOutcome:
         version = await self._validate_references(event)
         expected_artifact_key = self._artifact_key(event)
         claim = await self._claim(event, expected_artifact_key)
         if claim is None:
+            await self._publish_indexing_request(event, expected_artifact_key)
             return IngestionOutcome.ALREADY_COMPLETED
         processing_id, attempt_count = claim
         try:
@@ -116,6 +124,7 @@ class DocumentIngestionService:
                 expected_artifact_key,
                 len(chunks),
             )
+            await self._publish_indexing_request(event, expected_artifact_key)
             logger.info(
                 "Document version processing completed",
                 extra=self._log_fields(event, attempt_count, chunk_count=len(chunks)),
@@ -130,6 +139,31 @@ class DocumentIngestionService:
         except Exception as exc:
             await self._record_failure(processing_id, attempt_count, "retryable_processing_error")
             raise RetryableIngestionFailure("Document ingestion dependency failed") from exc
+
+    async def _publish_indexing_request(
+        self, event: DocumentIngestionEvent, artifact_key: str
+    ) -> None:
+        if self._indexing_publisher is None:
+            return
+        indexing_event = DocumentIndexingRequested(
+            event_id=uuid5(
+                NAMESPACE_URL,
+                f"enterprise-rag:index:{event.document_version_id}:{self._processing_revision}",
+            ),
+            tenant_id=event.tenant_id,
+            document_id=event.document_id,
+            document_version_id=event.document_version_id,
+            chunk_artifact_key=artifact_key,
+            processing_revision=self._processing_revision,
+            correlation_id=event.correlation_id,
+            created_at=datetime.now(UTC),
+        )
+        try:
+            await self._indexing_publisher.publish(indexing_event)
+        except Exception as exc:
+            raise RetryableIngestionFailure(
+                "Indexing request could not be published after chunk processing"
+            ) from exc
 
     async def renew_lease(self, event: DocumentIngestionEvent) -> None:
         async with await self._unit_of_work_factory() as unit_of_work:

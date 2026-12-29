@@ -18,6 +18,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import Uuid
 
 from enterprise_rag.domain.documents import DocumentStatus
+from enterprise_rag.domain.indexing import IndexingStatus
 from enterprise_rag.domain.processing import ProcessingStatus
 
 
@@ -128,6 +129,9 @@ class DocumentVersionModel(Base):
     processings: Mapped[list[DocumentProcessingModel]] = relationship(
         back_populates="document_version", cascade="all, delete-orphan", passive_deletes=True
     )
+    indexings: Mapped[list[DocumentIndexingModel]] = relationship(
+        back_populates="document_version", cascade="all, delete-orphan", passive_deletes=True
+    )
 
 
 class DocumentProcessingModel(Base):
@@ -201,3 +205,52 @@ class DocumentChunkModel(Base):
     )
 
     document_version: Mapped[DocumentVersionModel] = relationship(back_populates="chunks")
+
+
+class DocumentIndexingModel(Base):
+    __tablename__ = "document_indexings"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_version_id",
+            "processing_revision",
+            "model_identifier",
+            "model_revision",
+            name="uq_document_indexings_model_revision",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'completed', 'failed', 'superseded')",
+            name="ck_document_indexings_status",
+        ),
+        CheckConstraint("attempt_count >= 0", name="ck_document_indexings_attempt_count"),
+        CheckConstraint("indexed_chunk_count >= 0", name="ck_document_indexings_indexed_count"),
+        CheckConstraint("failed_chunk_count >= 0", name="ck_document_indexings_failed_count"),
+        CheckConstraint("revision > 0", name="ck_document_indexings_revision_positive"),
+        Index("ix_document_indexings_status_updated", "status", "updated_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    document_version_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("document_versions.id", ondelete="CASCADE"), nullable=False
+    )
+    processing_revision: Mapped[str] = mapped_column(String(100), nullable=False)
+    model_identifier: Mapped[str] = mapped_column(String(300), nullable=False)
+    model_revision: Mapped[str] = mapped_column(String(200), nullable=False)
+    index_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), default=IndexingStatus.PENDING.value, nullable=False
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    indexed_chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failure_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
+    )
+    revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    __mapper_args__ = {"version_id_col": revision}
+    document_version: Mapped[DocumentVersionModel] = relationship(back_populates="indexings")

@@ -13,4 +13,11 @@ ATTRIBUTES="$(python -c 'import json,sys; print(json.dumps({"VisibilityTimeout":
 awslocal sqs create-queue \
   --queue-name document-ingestion \
   --attributes "$ATTRIBUTES" >/dev/null
-printf 'LocalStack S3 bucket and document ingestion queues are ready in %s.\n' "$REGION"
+
+INDEXING_DLQ_URL="$(awslocal sqs create-queue --queue-name document-indexing-dlq --query QueueUrl --output text)"
+INDEXING_DLQ_ARN="$(awslocal sqs get-queue-attributes --queue-url "$INDEXING_DLQ_URL" --attribute-names QueueArn --query Attributes.QueueArn --output text)"
+INDEXING_ATTRIBUTES="$(python -c 'import json,sys; print(json.dumps({"VisibilityTimeout":"60","RedrivePolicy":json.dumps({"deadLetterTargetArn":sys.argv[1],"maxReceiveCount":"5"})}))' "$INDEXING_DLQ_ARN")"
+awslocal sqs create-queue \
+  --queue-name document-indexing \
+  --attributes "$INDEXING_ATTRIBUTES" >/dev/null
+printf 'LocalStack bucket and ingestion/indexing queues are ready in %s.\n' "$REGION"

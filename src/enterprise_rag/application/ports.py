@@ -8,6 +8,7 @@ from uuid import UUID
 
 from enterprise_rag.domain.repositories import (
     DocumentChunkRepository,
+    DocumentIndexingRepository,
     DocumentProcessingRepository,
     DocumentRepository,
     DocumentVersionRepository,
@@ -21,6 +22,7 @@ class UnitOfWork(Protocol):
     versions: DocumentVersionRepository
     chunks: DocumentChunkRepository
     processings: DocumentProcessingRepository
+    indexings: DocumentIndexingRepository
 
     async def __aenter__(self) -> Self: ...
 
@@ -61,6 +63,20 @@ class DocumentIngestionRequested:
     schema_version: int = 1
 
 
+@dataclass(frozen=True)
+class DocumentIndexingRequested:
+    event_id: UUID
+    tenant_id: UUID
+    document_id: UUID
+    document_version_id: UUID
+    chunk_artifact_key: str
+    processing_revision: str
+    correlation_id: str
+    created_at: datetime
+    event_type: str = "document.indexing_requested"
+    schema_version: int = 1
+
+
 class ObjectStorage(Protocol):
     async def upload(
         self, storage_key: str, content: BinaryIO, *, content_type: str
@@ -74,7 +90,96 @@ class ObjectStorage(Protocol):
 
 
 class MessagePublisher(Protocol):
-    async def publish(self, event: DocumentIngestionRequested) -> str: ...
+    async def publish(
+        self, event: DocumentIngestionRequested | DocumentIndexingRequested
+    ) -> str: ...
+
+
+@dataclass(frozen=True)
+class IndexedChunk:
+    chunk_id: str
+    chunk_index: int
+    tenant_id: str
+    document_id: str
+    document_version_id: str
+    text: str
+    embedding: tuple[float, ...]
+    source_metadata: dict[str, str | int | float | bool | None]
+    embedding_model: str
+    embedding_model_revision: str
+    processing_revision: str
+    is_active: bool = False
+
+
+@dataclass(frozen=True)
+class BulkItemFailure:
+    document_id: str
+    retryable: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class BulkIndexResult:
+    indexed_ids: tuple[str, ...]
+    failures: tuple[BulkItemFailure, ...]
+
+
+@dataclass(frozen=True)
+class VectorSearchResult:
+    document_id: str
+    score: float
+    fields: dict[str, object]
+
+
+class EmbeddingProvider(Protocol):
+    @property
+    def dimension(self) -> int: ...
+
+    @property
+    def model_identifier(self) -> str: ...
+
+    @property
+    def model_revision(self) -> str: ...
+
+    @property
+    def max_tokens(self) -> int: ...
+
+    def embed(self, text: str) -> tuple[float, ...]: ...
+
+    def embed_batch(self, texts: list[str]) -> list[tuple[float, ...]]: ...
+
+
+class EmbeddingInputTooLong(ValueError):
+    """Input text exceeds the selected model's token limit."""
+
+
+class VectorIndexConfigurationError(RuntimeError):
+    """A provisioned index does not match the embedding configuration."""
+
+
+class VectorIndexPort(Protocol):
+    @property
+    def index_name(self) -> str: ...
+
+    async def ensure_index(self, dimension: int) -> None: ...
+
+    async def index_chunk(self, chunk: IndexedChunk) -> None: ...
+
+    async def bulk_index(self, chunks: list[IndexedChunk]) -> BulkIndexResult: ...
+
+    async def activate_document_version(
+        self, *, tenant_id: str, document_id: str, document_version_id: str
+    ) -> None: ...
+
+    async def search(
+        self, vector: tuple[float, ...], *, tenant_id: str, limit: int
+    ) -> list[VectorSearchResult]: ...
+
+    async def delete_documents(self, document_ids: list[str]) -> int: ...
+
+    async def document_exists(self, document_id: str) -> bool: ...
+
+    async def refresh(self) -> None: ...
 
 
 @dataclass(frozen=True)

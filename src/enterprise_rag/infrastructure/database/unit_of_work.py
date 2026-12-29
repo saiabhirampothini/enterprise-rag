@@ -44,6 +44,7 @@ class SqlAlchemyUnitOfWork:
             self.versions = repositories.versions
             self.chunks = repositories.chunks
             self.processings = repositories.processings
+            self.indexings = repositories.indexings
             self._committed = False
             return self
         except BaseException:

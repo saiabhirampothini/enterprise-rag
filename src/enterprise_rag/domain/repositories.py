@@ -4,6 +4,7 @@ from typing import Protocol
 from uuid import UUID
 
 from enterprise_rag.domain.documents import Document, DocumentChunk, DocumentVersion, Tenant
+from enterprise_rag.domain.indexing import DocumentIndexing
 from enterprise_rag.domain.processing import DocumentProcessing
 from enterprise_rag.domain.value_objects import TenantSlug
 
@@ -76,3 +77,17 @@ class DocumentProcessingRepository(Protocol):
     async def add(self, processing: DocumentProcessing) -> None: ...
 
     async def update(self, processing: DocumentProcessing) -> None: ...
+
+
+class DocumentIndexingRepository(Protocol):
+    async def get_for_update(
+        self,
+        document_version_id: UUID,
+        processing_revision: str,
+        model_identifier: str,
+        model_revision: str,
+    ) -> DocumentIndexing | None: ...
+
+    async def add(self, indexing: DocumentIndexing) -> None: ...
+
+    async def update(self, indexing: DocumentIndexing) -> None: ...

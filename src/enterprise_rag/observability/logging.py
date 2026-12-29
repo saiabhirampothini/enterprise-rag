@@ -24,6 +24,12 @@ class JsonFormatter(logging.Formatter):
         "sqs_message_id",
         "approximate_receive_count",
         "worker_concurrency",
+        "embedding_model",
+        "embedding_model_revision",
+        "index_name",
+        "indexed_chunk_count",
+        "failed_chunk_count",
+        "failure_reasons",
     )
 
     def format(self, record: logging.LogRecord) -> str:

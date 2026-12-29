@@ -4,9 +4,15 @@ import asyncio
 import logging
 import signal
 
-from enterprise_rag.container import Container, configure_container
+from enterprise_rag.container import (
+    Container,
+    configure_container,
+    initialize_resources,
+    shutdown_resources,
+)
 
 logger = logging.getLogger(__name__)
+WORKER_RESOURCES = ("logging", "database_engine", "s3_client", "sqs_client")
 
 
 async def run_worker() -> None:
@@ -17,14 +23,14 @@ async def run_worker() -> None:
     for handled_signal in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(handled_signal, stop_event.set)
     try:
-        await container.init_resources()
+        await initialize_resources(container, WORKER_RESOURCES)
         readiness = await container.readiness_service()
         if not await readiness.is_ready():
             raise RuntimeError("Database connectivity check failed during worker startup")
         worker = await container.ingestion_worker()
         await worker.run(stop_event)
     finally:
-        await container.shutdown_resources()
+        await shutdown_resources(container, WORKER_RESOURCES)
 
 
 def main() -> None:

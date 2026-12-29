@@ -14,10 +14,12 @@ from enterprise_rag.domain.documents import (
     Tenant,
 )
 from enterprise_rag.domain.errors import ConcurrentModification
+from enterprise_rag.domain.indexing import DocumentIndexing, IndexingStatus
 from enterprise_rag.domain.processing import DocumentProcessing, ProcessingStatus
 from enterprise_rag.domain.value_objects import TenantSlug
 from enterprise_rag.infrastructure.database.models import (
     DocumentChunkModel,
+    DocumentIndexingModel,
     DocumentModel,
     DocumentProcessingModel,
     DocumentVersionModel,
@@ -347,6 +349,91 @@ class SqlAlchemyDocumentProcessingRepository:
         )
 
 
+class SqlAlchemyDocumentIndexingRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get_for_update(
+        self,
+        document_version_id: UUID,
+        processing_revision: str,
+        model_identifier: str,
+        model_revision: str,
+    ) -> DocumentIndexing | None:
+        model = await self._session.scalar(
+            select(DocumentIndexingModel)
+            .where(
+                DocumentIndexingModel.document_version_id == document_version_id,
+                DocumentIndexingModel.processing_revision == processing_revision,
+                DocumentIndexingModel.model_identifier == model_identifier,
+                DocumentIndexingModel.model_revision == model_revision,
+            )
+            .with_for_update()
+        )
+        return self._to_domain(model) if model else None
+
+    async def add(self, indexing: DocumentIndexing) -> None:
+        self._session.add(self._to_model(indexing))
+
+    async def update(self, indexing: DocumentIndexing) -> None:
+        model = await self._session.get(DocumentIndexingModel, indexing.id)
+        if model is None:
+            raise LookupError(f"Indexing record {indexing.id} does not exist")
+        if model.revision != indexing.revision - 1:
+            raise ConcurrentModification(f"Indexing record {indexing.id} has changed")
+        model.status = indexing.status.value
+        model.attempt_count = indexing.attempt_count
+        model.indexed_chunk_count = indexing.indexed_chunk_count
+        model.failed_chunk_count = indexing.failed_chunk_count
+        model.failure_code = indexing.failure_code
+        model.started_at = indexing.started_at
+        model.completed_at = indexing.completed_at
+        model.lease_expires_at = indexing.lease_expires_at
+        model.updated_at = indexing.updated_at
+
+    @staticmethod
+    def _to_model(value: DocumentIndexing) -> DocumentIndexingModel:
+        return DocumentIndexingModel(
+            id=value.id,
+            document_version_id=value.document_version_id,
+            processing_revision=value.processing_revision,
+            model_identifier=value.model_identifier,
+            model_revision=value.model_revision,
+            index_name=value.index_name,
+            status=value.status.value,
+            attempt_count=value.attempt_count,
+            indexed_chunk_count=value.indexed_chunk_count,
+            failed_chunk_count=value.failed_chunk_count,
+            failure_code=value.failure_code,
+            started_at=value.started_at,
+            completed_at=value.completed_at,
+            lease_expires_at=value.lease_expires_at,
+            updated_at=value.updated_at,
+            revision=value.revision,
+        )
+
+    @staticmethod
+    def _to_domain(model: DocumentIndexingModel) -> DocumentIndexing:
+        return DocumentIndexing(
+            id=model.id,
+            document_version_id=model.document_version_id,
+            processing_revision=model.processing_revision,
+            model_identifier=model.model_identifier,
+            model_revision=model.model_revision,
+            index_name=model.index_name,
+            status=IndexingStatus(model.status),
+            attempt_count=model.attempt_count,
+            indexed_chunk_count=model.indexed_chunk_count,
+            failed_chunk_count=model.failed_chunk_count,
+            failure_code=model.failure_code,
+            started_at=model.started_at,
+            completed_at=model.completed_at,
+            lease_expires_at=model.lease_expires_at,
+            updated_at=model.updated_at,
+            revision=model.revision,
+        )
+
+
 @dataclass(frozen=True)
 class RepositorySet:
     tenants: SqlAlchemyTenantRepository
@@ -354,6 +441,7 @@ class RepositorySet:
     versions: SqlAlchemyDocumentVersionRepository
     chunks: SqlAlchemyDocumentChunkRepository
     processings: SqlAlchemyDocumentProcessingRepository
+    indexings: SqlAlchemyDocumentIndexingRepository
 
 
 class SqlAlchemyRepositoryFactory:
@@ -366,4 +454,5 @@ class SqlAlchemyRepositoryFactory:
             versions=SqlAlchemyDocumentVersionRepository(session),
             chunks=SqlAlchemyDocumentChunkRepository(session),
             processings=SqlAlchemyDocumentProcessingRepository(session),
+            indexings=SqlAlchemyDocumentIndexingRepository(session),
         )
